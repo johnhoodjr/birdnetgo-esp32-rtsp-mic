@@ -9,10 +9,12 @@
 #include <math.h>
 #include <errno.h>
 #include <lwip/sockets.h>   // non-blocking send() for RTP
+#include <esp_wifi.h>       // scan/sort method for the saved Wi-Fi credentials
 #include "WebUI.h"
 
 // ================== SETTINGS (ESP32 RTSP Mic for BirdNET-Go) ==================
-#define FW_VERSION "1.4.1"
+#define WIFI_HOSTNAME "BirdNET-Mic"   // DHCP hostname shown in the router
+#define FW_VERSION "1.4.2"
 // Expose FW version as a global C string for WebUI/API
 const char* FW_VERSION_STR = FW_VERSION;
 
@@ -66,7 +68,8 @@ int rtspParseBufferPos = 0;
 // only pulls whole packets out of that ring, so slow Wi-Fi writes or Web UI
 // requests can no longer starve the I2S DMA and silently drop audio.
 #define CAPTURE_CHUNK_SAMPLES 256          // ~5.3 ms at 48 kHz
-#define AUDIO_RING_BYTES      (64 * 1024)  // ~680 ms of 16-bit audio at 48 kHz
+#define AUDIO_RING_BYTES      (128 * 1024) // ~4.1 s of 16-bit audio at 16 kHz, ~1.4 s at 48 kHz
+#define AUDIO_RING_MIN_BYTES  (64 * 1024)  // fall back in 32 KB steps to this if heap is short
 #define CAPTURE_TASK_PRIORITY 10           // above loop() (1), below Wi-Fi/lwIP
 #define CAPTURE_TASK_STACK    4096
 #define SEND_TIMEOUT_MS       10000        // close the stream if TCP accepts no data for this long
@@ -87,6 +90,7 @@ uint8_t* rtpPacketBuffer = nullptr;              // 4 (interleave) + 12 (RTP) + 
 size_t rtpPacketBufferSize = 0;
 
 // -- Pipeline diagnostics (reset on each PLAY)
+size_t audioRingBytes = 0;                // actual ring size (AUDIO_RING_BYTES unless heap was short)
 volatile uint32_t i2sOverflowCount = 0;   // I2S DMA overruns (capture task too slow)
 volatile uint32_t ringDroppedSamples = 0; // samples dropped because sender fell >ring behind
 uint32_t sendFailCount = 0;               // connections closed due to stuck TCP writes (since boot)
@@ -438,7 +442,8 @@ void checkPerformance() {
 
     if (isStreaming && (millis() - lastStatsReset) > 30000) {
         uint32_t runtime = millis() - lastStatsReset;
-        uint32_t currentRate = (audioPacketsSent * 1000) / runtime;
+        // Round, don't truncate: 16 kHz / 4096 is 3.9 pkt/s and must not read as 3
+        uint32_t currentRate = (audioPacketsSent * 1000 + runtime / 2) / runtime;
 
         if (currentRate > maxPacketRate) maxPacketRate = currentRate;
         if (currentRate < minPacketRate) minPacketRate = currentRate;
@@ -577,8 +582,10 @@ void scheduleReboot(bool factoryReset, uint32_t delayMs) {
 uint32_t computeRecommendedMinRate() {
     uint32_t buf = max((uint16_t)1, currentBufferSize);
     float expectedPktPerSec = (float)currentSampleRate / (float)buf;
-    uint32_t rec = (uint32_t)(expectedPktPerSec * 0.7f + 0.5f); // 70% safety margin
-    if (rec < 5) rec = 5;
+    uint32_t rec = (uint32_t)(expectedPktPerSec * 0.7f + 0.5f); // 70% of the expected rate
+    // Never require more than the settings can produce (the old fixed floor of 5 pkt/s
+    // made every 16 kHz / 4096 stream "degraded" and restarted it every check interval).
+    if (rec < 1) rec = 1;
     return rec;
 }
 
@@ -689,7 +696,8 @@ void setupOTA() {
 
 // DMA overrun callback (runs in ISR context): the capture task fell behind and the
 // driver discarded the oldest DMA buffer.
-static bool onI2SRecvOverflow(i2s_chan_handle_t, i2s_event_data_t*, void*) {
+// Must live in IRAM: the driver refuses (and never calls) a callback that is not IRAM-safe.
+static bool IRAM_ATTR onI2SRecvOverflow(i2s_chan_handle_t, i2s_event_data_t*, void*) {
     i2sOverflowCount = i2sOverflowCount + 1;
     return false;
 }
@@ -733,7 +741,8 @@ void setup_i2s_driver() {
     if (err == ESP_OK) {
         i2s_event_callbacks_t cbs = {};
         cbs.on_recv_q_ovf = onI2SRecvOverflow;
-        i2s_channel_register_event_callback(i2sRxChan, &cbs, NULL);
+        esp_err_t cbErr = i2s_channel_register_event_callback(i2sRxChan, &cbs, NULL);
+        if (cbErr != ESP_OK) simplePrintln("WARNING: I2S overrun counter unavailable (" + String((int)cbErr) + ")");
         err = i2s_channel_enable(i2sRxChan);
     }
     if (err != ESP_OK) {
@@ -858,7 +867,7 @@ static void recoverAfterStall(size_t payloadBytes, unsigned long stallMs) {
     stallRecoveries++;
     size_t avail = xStreamBufferBytesAvailable(audioRing) & ~(size_t)1;
     uint32_t dropped = 0;
-    if (avail * 100 > (size_t)AUDIO_RING_BYTES * STALE_BACKLOG_PCT && avail > payloadBytes) {
+    if (avail * 100 > audioRingBytes * STALE_BACKLOG_PCT && avail > payloadBytes) {
         size_t toDrop = avail - payloadBytes;
         while (toDrop >= sizeof(int16_t)) {
             size_t chunk = toDrop < payloadBytes ? toDrop : payloadBytes;
@@ -999,7 +1008,7 @@ void streamAudio(WiFiClient &client) {
     if (4 + 12 + payloadBytes > rtpPacketBufferSize) return;  // buffer size changing
 
     {
-        uint8_t fill = (uint8_t)((xStreamBufferBytesAvailable(audioRing) * 100) / AUDIO_RING_BYTES);
+        uint8_t fill = (uint8_t)((xStreamBufferBytesAvailable(audioRing) * 100) / audioRingBytes);
         if (fill > ringPeakFillPct) ringPeakFillPct = fill;
     }
 
@@ -1015,7 +1024,7 @@ void streamAudio(WiFiClient &client) {
         }
 
         size_t avail = xStreamBufferBytesAvailable(audioRing);
-        uint8_t fill = (uint8_t)((avail * 100) / AUDIO_RING_BYTES);
+        uint8_t fill = (uint8_t)((avail * 100) / audioRingBytes);
         if (fill > ringPeakFillPct) ringPeakFillPct = fill;
         if (avail < payloadBytes) break;
 
@@ -1150,7 +1159,11 @@ void setup() {
     applyAntenna(true);
 
     // Allocate the outgoing packet buffer and the capture ring
-    audioRing = xStreamBufferCreate(AUDIO_RING_BYTES, 1);
+    for (size_t sz = AUDIO_RING_BYTES; sz >= AUDIO_RING_MIN_BYTES; sz -= 32 * 1024) {
+        audioRing = xStreamBufferCreate(sz, 1);
+        if (audioRing) { audioRingBytes = sz; break; }
+    }
+    simplePrintln("Audio ring buffer: " + String((uint32_t)(audioRingBytes / 1024)) + " KB");
     if (!allocPacketBuffer() || !audioRing) {
         simplePrintln("FATAL: Memory allocation failed!");
         ESP.restart();
@@ -1161,8 +1174,26 @@ void setup() {
 
     // WiFi optimization for stable streaming
     WiFi.setSleep(false);
+    WiFi.setHostname(WIFI_HOSTNAME);   // name shown in the router's client list
+
+    // Join the strongest access point of a mesh (e.g. several Decos), not the first one heard.
+    // setScanMethod/SortMethod cover credentials entered in the portal; the saved config used
+    // by WiFi.begin() keeps its own scan method, so update that too.
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+    WiFi.mode(WIFI_STA);
+    {
+        wifi_config_t cfg;
+        if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK && cfg.sta.ssid[0] != 0) {
+            cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+            cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+            cfg.sta.bssid_set = false;
+            esp_wifi_set_config(WIFI_IF_STA, &cfg);
+        }
+    }
 
     WiFiManager wm;
+    wm.setHostname(WIFI_HOSTNAME);
     wm.setConnectTimeout(60);
     wm.setConfigPortalTimeout(180);
     if (!wm.autoConnect("ESP32-RTSP-Mic-AP")) {
@@ -1170,7 +1201,9 @@ void setup() {
         ESP.restart();
     }
 
-    simplePrintln("WiFi connected: " + WiFi.localIP().toString());
+    simplePrintln("WiFi connected: " + WiFi.localIP().toString() + " as " + String(WIFI_HOSTNAME) +
+                  ", AP " + WiFi.BSSIDstr() + " ch " + String(WiFi.channel()) +
+                  ", RSSI " + String(WiFi.RSSI()) + " dBm");
 
     // Apply configured WiFi TX power after connect (logs once on change)
     applyWifiTxPower(true);
