@@ -136,7 +136,8 @@ Keys (namespace `"audio"`):
 ## First Boot & Network
 
 - Wi‑Fi power save **disabled** (`WiFi.setSleep(false)`) for stable streaming.  
-- Joins the **strongest** access point with your network name (full channel scan, sorted by signal; v1.4.2). On a mesh it picks the nearest node at boot but does not roam afterwards, so reboot it after moving it.  
+- Joins the **strongest** access point with your network name (full channel scan, sorted by signal; v1.4.2). Since v1.4.3 it also **roams**: when the signal falls below the roaming threshold (default −65 dBm) or the stream keeps stalling, it scans and moves to a node that is at least 8 dB stronger (Web UI → WiFi → *Wi-Fi Roaming*). If Wi-Fi stays down for 5 min it reboots to rescan. Give the mic a DHCP reservation so its IP survives reconnects.  
+- Name your mesh nodes under *Name a Node* (press *Scan*, pick a node, type a name) so the Web UI and log show which one the mic is on.  
 - DHCP hostname **`BirdNET-Mic`** (`WIFI_HOSTNAME`).  
 - WiFiManager: AP **`ESP32-RTSP-Mic-AP`**, connect timeout **60 s**, portal timeout **180 s**.  
 - After joining LAN, open **`http://<device-ip>/`**.  
@@ -158,7 +159,8 @@ Keys (namespace `"audio"`):
 
 ### Diagnostics API (v1.4.0+)
 - `GET /api/audio_status` additionally returns `test_tone`, `test_tone_hz`, `i2s_overflows`, `ring_dropped_samples`, `ring_peak_fill_pct`, `send_failures`, and (v1.4.1) `stall_recoveries`, `stale_skipped_samples`.
-- `GET /api/status` returns `antenna` (`internal`/`external`) since v1.4.1, and `wifi_bssid`, `wifi_channel` since v1.4.2.
+- `GET /api/status` returns `antenna` (`internal`/`external`) since v1.4.1, and `wifi_bssid`, `wifi_channel` since v1.4.2. Since v1.4.3: `wifi_node` (your name for the node), `nodes` (nodes seen in the last scan: `b` BSSID, `r` RSSI, `c` channel, `n` name), `roam_enabled`, `roam_dbm`, `roam_count`, `roam_last`.
+- Roaming settings via `/api/set`: `roam=on|off`, `roam_dbm=-90..-20`, `roam_scan=1` (scan now), `ap_name=<BSSID>=<name>` (empty name removes it).
 - `GET /api/audio_status` returns `ring_kb` (allocated ring buffer) since v1.4.2. `i2s_overflows` (Mic overruns) only counts since v1.4.2.
 - Test tone: `GET /api/set?key=test_tone&value=on|off`, `GET /api/set?key=test_tone_hz&value=1000` (50 Hz … sample‑rate/2). Not persisted.
 
@@ -177,7 +179,7 @@ Keys (namespace `"audio"`):
 | Symptom | Counter / hint | Likely cause |
 |---|---|---|
 | Random pops / crackle, tone is clean | all counters 0 | Wiring (jumper wires, L/R pin, ground) |
-| Gaps / skips | **Buffer drops** > 0, high **peak fill** | Weak or busy Wi‑Fi: check RSSI and `wifi_bssid` (is it on the nearest mesh node?), move the mic or a node closer, try another 2.4 GHz channel |
+| Gaps / skips | **Buffer drops** > 0, high **peak fill** | Weak or busy Wi‑Fi: check RSSI and the **WiFi Node** row (is it on the nearest mesh node? roaming should move it within minutes), move the mic or a node closer, try another 2.4 GHz channel |
 | Short skips, no reconnect | **Recovered stalls** > 0 | Wi‑Fi paused > 1 s but recovered; audio is only skipped if the backlog nearly fills the buffer |
 | Stream restarts | **Send stalls** > 0 | Wi‑Fi accepted no data for 10 s; on a XIAO ESP32‑C6 also check the *Antenna* setting |
 | Gaps even with good Wi‑Fi | **Mic overruns** > 0 | CPU starvation — please open an issue with your settings |
