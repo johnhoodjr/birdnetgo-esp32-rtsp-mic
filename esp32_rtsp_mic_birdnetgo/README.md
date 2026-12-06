@@ -159,7 +159,7 @@ Keys (namespace `"audio"`):
 
 ### Diagnostics API (v1.4.0+)
 - `GET /api/audio_status` additionally returns `test_tone`, `test_tone_hz`, `i2s_overflows`, `ring_dropped_samples`, `ring_peak_fill_pct`, `send_failures`, and (v1.4.1) `stall_recoveries`, `stale_skipped_samples`.
-- `GET /api/status` returns `antenna` (`internal`/`external`) since v1.4.1, and `wifi_bssid`, `wifi_channel` since v1.4.2. Since v1.4.3: `wifi_node` (your name for the node), `nodes` (nodes seen in the last scan: `b` BSSID, `r` RSSI, `c` channel, `n` name), `roam_enabled`, `roam_dbm`, `roam_count`, `roam_last`.
+- `GET /api/status` returns `antenna` (`internal`/`external`) since v1.4.1, and `wifi_bssid`, `wifi_channel` since v1.4.2. Since v1.4.3: `wifi_node` (your name for the node), `nodes` (nodes seen in the last scan: `b` BSSID, `r` RSSI, `c` channel, `n` name), `roam_enabled`, `roam_dbm`, `roam_count`, `roam_last`. Since v1.4.4: `wifi_reconnects`.
 - Roaming settings via `/api/set`: `roam=on|off`, `roam_dbm=-90..-20`, `roam_scan=1` (scan now), `ap_name=<BSSID>=<name>` (empty name removes it).
 - `GET /api/audio_status` returns `ring_kb` (allocated ring buffer) since v1.4.2. `i2s_overflows` (Mic overruns) only counts since v1.4.2.
 - Test tone: `GET /api/set?key=test_tone&value=on|off`, `GET /api/set?key=test_tone_hz&value=1000` (50 Hz … sample‑rate/2). Not persisted.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.4 — 2026-12-06
+- Every Wi-Fi join is logged with the node name, channel and RSSI (`WiFi joined Front yard (BC:07:…) ch 6, RSSI -52 dBm`), and every loss with its reason code (`WiFi lost (reason N)`). Brief drops that the auto-reconnect fixed within seconds were silent before.
+- After a roam, `roam_last` names the node the mic actually joined. The reconnect picks the strongest node at that moment, which can differ from the node the scan saw if the mic is moving.
+- New `wifi_reconnects` counter (joins after the first) in `/api/status` and the **WiFi Node** row.
+
 ## 1.4.3 — 2026-12-06
 - **Wi-Fi roaming.** The ESP32 never changes access point once connected (802.11k/v/r are not built into the Arduino core), so on a mesh it stayed on whatever node it joined at boot even after being moved. The firmware now runs a short scan filtered to your network name (asynchronous, ~1–2 s; the ring buffer covers it) and reconnects to the strongest node when another one is at least 8 dB stronger.
   - Checks every 2 min while the signal is below the threshold (default −65 dBm), every 10 min within 5 dB of it or after 3+ stalls.
