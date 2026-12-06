@@ -43,7 +43,7 @@ An ESP32‑C6 + I²S digital microphone (ICS‑43434) streamer that exposes a **
 
 - I²S mode: **Master / RX**, **32‑bit** samples read, **ONLY_LEFT** channel; software shifts & scales to 16‑bit PCM.
 - **L/R (SEL) pin of the ICS‑43434 must be tied to GND** (left channel). Floating = silence, garbage or audio that cuts in and out.
-- DMA: 8 buffers × 256 samples. A dedicated capture task drains it every ~5 ms into a 64 KB ring buffer (≈680 ms at 48 kHz); the RTSP sender packetizes from that ring using the configured *Buffer Size*.
+- DMA: 8 buffers × 256 samples. A dedicated capture task drains it every ~5 ms into a 128 KB ring buffer (≈4.1 s at 16 kHz, ≈1.4 s at 48 kHz; 64 KB before v1.4.2); the RTSP sender packetizes from that ring using the configured *Buffer Size*.
 
 ### Wiring checklist (signal integrity)
 At 48 kHz the I²S bit clock runs at ~3 MHz, which is fast enough for loose or long jumper wires to corrupt bits. A flipped high‑order bit becomes a loud pop, so bad wiring sounds like **random crackle / pops**.
@@ -136,6 +136,8 @@ Keys (namespace `"audio"`):
 ## First Boot & Network
 
 - Wi‑Fi power save **disabled** (`WiFi.setSleep(false)`) for stable streaming.  
+- Joins the **strongest** access point with your network name (full channel scan, sorted by signal; v1.4.2). On a mesh it picks the nearest node at boot but does not roam afterwards, so reboot it after moving it.  
+- DHCP hostname **`BirdNET-Mic`** (`WIFI_HOSTNAME`).  
 - WiFiManager: AP **`ESP32-RTSP-Mic-AP`**, connect timeout **60 s**, portal timeout **180 s**.  
 - After joining LAN, open **`http://<device-ip>/`**.  
 - Verify RTSP in VLC/ffplay: **`rtsp://<device-ip>:8554/audio`** (TCP).
@@ -150,12 +152,14 @@ Keys (namespace `"audio"`):
 - Thermal: enable/disable overheat protection, pick shutdown limit (30–95 °C, step 5), view status and last shutdown reason/time (`/api/thermal`). The latch survives reboots and must be acknowledged in the UI before the RTSP server can be re-enabled. If the MCU stops reporting temperature, the UI flags it and the protection pauses automatically.
 - Wi‑Fi: TX Power (dBm) editable inline; Antenna (onboard/external, XIAO ESP32‑C6).
 - Stream Diagnostics: test tone ON/OFF + frequency, and per-stream counters (mic overruns, buffer drops, buffer peak fill) plus send stalls since boot.
+- Auto restart threshold = 70 % of the expected packet rate (sample rate ÷ buffer), minimum 1 pkt/s (v1.4.2; before it never went below 5, which restarted 16 kHz / 4096 streams every check interval).
 - Actions: Server ON/OFF, Reset I2S, Reboot, Defaults (restores app settings and reboots).
 - The API mirrors the UI — open **DevTools → Network** to inspect endpoints and JSON.
 
 ### Diagnostics API (v1.4.0+)
 - `GET /api/audio_status` additionally returns `test_tone`, `test_tone_hz`, `i2s_overflows`, `ring_dropped_samples`, `ring_peak_fill_pct`, `send_failures`, and (v1.4.1) `stall_recoveries`, `stale_skipped_samples`.
-- `GET /api/status` returns `antenna` (`internal`/`external`) since v1.4.1.
+- `GET /api/status` returns `antenna` (`internal`/`external`) since v1.4.1, and `wifi_bssid`, `wifi_channel` since v1.4.2.
+- `GET /api/audio_status` returns `ring_kb` (allocated ring buffer) since v1.4.2. `i2s_overflows` (Mic overruns) only counts since v1.4.2.
 - Test tone: `GET /api/set?key=test_tone&value=on|off`, `GET /api/set?key=test_tone_hz&value=1000` (50 Hz … sample‑rate/2). Not persisted.
 
 ---
@@ -173,7 +177,7 @@ Keys (namespace `"audio"`):
 | Symptom | Counter / hint | Likely cause |
 |---|---|---|
 | Random pops / crackle, tone is clean | all counters 0 | Wiring (jumper wires, L/R pin, ground) |
-| Gaps / skips | **Buffer drops** > 0, high **peak fill** | Weak Wi‑Fi (RSSI < −75 dBm), try a larger Buffer or better antenna |
+| Gaps / skips | **Buffer drops** > 0, high **peak fill** | Weak or busy Wi‑Fi: check RSSI and `wifi_bssid` (is it on the nearest mesh node?), move the mic or a node closer, try another 2.4 GHz channel |
 | Short skips, no reconnect | **Recovered stalls** > 0 | Wi‑Fi paused > 1 s but recovered; audio is only skipped if the backlog nearly fills the buffer |
 | Stream restarts | **Send stalls** > 0 | Wi‑Fi accepted no data for 10 s; on a XIAO ESP32‑C6 also check the *Antenna* setting |
 | Gaps even with good Wi‑Fi | **Mic overruns** > 0 | CPU starvation — please open an issue with your settings |

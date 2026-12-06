@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.2 — 2026-12-05
+- Wi-Fi now joins the **strongest** access point with your network name instead of the first one heard. On a mesh (e.g. several TP-Link Decos sharing one name) the ESP32's default fast scan could pick a far node at −60 dBm when a near one was at −25 dBm, and it stays there until reboot. Applies to saved credentials as well as ones entered in the portal; the scan at boot takes a little longer.
+- Fixed auto-recovery restarting healthy streams every check interval (15 min by default). The automatic restart threshold had a fixed floor of 5 pkt/s, but 16 kHz with buffer 4096 only produces 3.9 pkt/s, which was also truncated to 3. The threshold now follows the settings (70 % of the expected rate, minimum 1) and the measured rate is rounded. The manual threshold accepts 1–200.
+- Fixed the **Mic overruns** counter, which never counted: its I2S callback was not in IRAM, so the driver rejected it (`on_recv_q_ovf callback not in IRAM` at boot). A failed registration is now logged.
+- Audio ring buffer 64 → 128 KB (≈4.1 s at 16 kHz, ≈1.4 s at 48 kHz), so longer Wi-Fi stalls no longer drop audio. Falls back to 96/64 KB if memory is short; free heap drops by ~64 KB. New `ring_kb` in `/api/audio_status`.
+- DHCP hostname `BirdNET-Mic` (`WIFI_HOSTNAME`), so the device is easy to find in the router's client list.
+- `/api/status` adds `wifi_bssid` and `wifi_channel` (which access point the mic joined); the boot log prints them with the RSSI.
+
 ## 1.4.1 — 2026-11-25
 - RTSP/RTP sending is now non-blocking (port of the upstream esp32-birdnet-mic 1.22/1.26 approach). One frame is in flight at a time and is pushed across loop passes, so a Wi-Fi stall no longer freezes the Web UI/OTA. RTSP replies wait until the frame is complete, so they can never corrupt the interleaved stream.
 - Stall tolerance raised from 2 s to 10 s without progress before the connection is closed. Upstream found that short limits turn brief Wi-Fi hiccups into much longer client reconnects.

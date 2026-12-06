@@ -5,6 +5,7 @@
 #include "WebUI.h"
 
 // External variables and functions from main (.ino) – ESP32 RTSP Mic for BirdNET-Go
+extern size_t audioRingBytes;
 extern WiFiServer rtspServer;
 extern WiFiClient rtspClient;
 extern volatile bool isStreaming;
@@ -227,7 +228,7 @@ static String htmlIndex() {
         "<tr><td class='k'><span id='t_thr_mode'>Threshold Mode</span><span class='help' id='h_thr_mode'>?</span></td><td class='v'><div class='field'><select id='in_thr_mode'><option value='auto'>Auto</option><option value='manual'>Manual</option></select><button id='btn_thrmode_set' onclick=\"setv('thr_mode',in_thr_mode.value)\">Set</button></div></td></tr>"
         "<tr id='row_thrmode_hint' style='display:none'><td colspan='2'><div class='hint' id='txt_thr_mode_hint'></div></td></tr>"
         "<tr id='row_thr_hint' style='display:none'><td colspan='2'><div class='hint' id='txt_thr_hint'></div></td></tr>"
-        "<tr id='row_min_rate'><td class='k'><span id='t_thr'>Restart Threshold</span><span class='help' id='h_thr'>?</span></td><td class='v'><div class='field'><input id='in_thr' type='number' step='1' min='5' max='200'><span class='unit'>pkt/s</span><button id='btn_thr_set' onclick=\"setv('min_rate',in_thr.value)\">Set</button></div></td></tr>"
+        "<tr id='row_min_rate'><td class='k'><span id='t_thr'>Restart Threshold</span><span class='help' id='h_thr'>?</span></td><td class='v'><div class='field'><input id='in_thr' type='number' step='1' min='1' max='200'><span class='unit'>pkt/s</span><button id='btn_thr_set' onclick=\"setv('min_rate',in_thr.value)\">Set</button></div></td></tr>"
         "<tr><td class='k'><span id='t_sched'>Scheduled Reset</span><span class='help' id='h_sched'>?</span></td><td class='v'><div class='field'><select id='in_sched'><option value='on'>ON</option><option value='off' selected>OFF</option></select><button id='btn_sched_set' onclick=\"setv('sched_reset',in_sched.value)\">Set</button></div></td></tr>"
         "<tr id='row_sched_hint' style='display:none'><td colspan='2'><div class='hint' id='txt_sched_hint'></div></td></tr>"
         "<tr><td class='k'><span id='t_hours'>Reset After</span><span class='help' id='h_hours'>?</span></td><td class='v'><div class='field'><input id='in_hours' type='number' step='1' min='1' max='168'><span class='unit'>h</span><button id='btn_hours_set' onclick=\"setv('reset_hours',in_hours.value)\">Set</button></div></td></tr>"
@@ -331,6 +332,8 @@ static void httpStatus() {
     json += "\"fw_version\":\"" + String(FW_VERSION_STR) + "\",";
     json += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
     json += "\"wifi_rssi\":" + String(WiFi.RSSI()) + ",";
+    json += "\"wifi_bssid\":\"" + WiFi.BSSIDstr() + "\",";
+    json += "\"wifi_channel\":" + String(WiFi.channel()) + ",";
     json += "\"wifi_tx_dbm\":" + String(wifiPowerLevelToDbm(currentWifiPowerLevel),1) + ",";
     json += "\"antenna\":\"" + String(externalAntenna?"external":"internal") + "\",";
     json += "\"free_heap_kb\":" + String(ESP.getFreeHeap()/1024) + ",";
@@ -371,6 +374,7 @@ static void httpAudioStatus() {
     json += "\"test_tone_hz\":" + String((uint32_t)testToneHz) + ",";
     json += "\"i2s_overflows\":" + String((uint32_t)i2sOverflowCount) + ",";
     json += "\"ring_dropped_samples\":" + String((uint32_t)ringDroppedSamples) + ",";
+    json += "\"ring_kb\":" + String((uint32_t)(audioRingBytes / 1024)) + ",";
     json += "\"ring_peak_fill_pct\":" + String((uint32_t)ringPeakFillPct) + ",";
     json += "\"send_failures\":" + String(sendFailCount) + ",";
     json += "\"stall_recoveries\":" + String(stallRecoveries) + ",";
@@ -490,7 +494,7 @@ static void httpSet() {
     else if (key == "antenna") { String v=web.arg("value"); if (v=="internal"||v=="external") { externalAntenna=(v=="external"); applyAntenna(true); saveAudioSettings(); } }
     else if (key == "auto_recovery") { String v=web.arg("value"); if (v=="on"||v=="off") { autoRecoveryEnabled=(v=="on"); saveAudioSettings(); } }
     else if (key == "thr_mode") { String v=web.arg("value"); if (v=="auto") { autoThresholdEnabled=true; minAcceptableRate = computeRecommendedMinRate(); saveAudioSettings(); } else if (v=="manual") { autoThresholdEnabled=false; saveAudioSettings(); } }
-    else if (key == "min_rate") { uint32_t v; if (argToUInt("value", v) && v>=5 && v<=200) { minAcceptableRate=v; saveAudioSettings(); } }
+    else if (key == "min_rate") { uint32_t v; if (argToUInt("value", v) && v>=1 && v<=200) { minAcceptableRate=v; saveAudioSettings(); } }
     else if (key == "check_interval") { uint32_t v; if (argToUInt("value", v) && v>=1 && v<=60) { performanceCheckInterval=v; saveAudioSettings(); } }
     else if (key == "sched_reset") { String v=web.arg("value"); if (v=="on"||v=="off") { extern bool scheduledResetEnabled; scheduledResetEnabled=(v=="on"); saveAudioSettings(); } }
     else if (key == "reset_hours") { uint32_t v; if (argToUInt("value", v) && v>=1 && v<=168) { extern uint32_t resetIntervalHours; resetIntervalHours=v; saveAudioSettings(); } }
