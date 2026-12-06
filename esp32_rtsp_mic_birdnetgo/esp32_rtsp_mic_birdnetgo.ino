@@ -14,7 +14,7 @@
 
 // ================== SETTINGS (ESP32 RTSP Mic for BirdNET-Go) ==================
 #define WIFI_HOSTNAME "BirdNET-Mic"   // DHCP hostname shown in the router
-#define FW_VERSION "1.4.3"
+#define FW_VERSION "1.4.4"
 // Expose FW version as a global C string for WebUI/API
 const char* FW_VERSION_STR = FW_VERSION;
 
@@ -216,6 +216,12 @@ unsigned long roamLastMs = 0;
 String roamLastInfo = "";
 uint32_t stallEventsTotal = 0;          // like stallRecoveries, but never reset
 volatile bool roamScanRequested = false; // set from the web UI: scan now
+// Wi-Fi join/loss events: set in the Wi-Fi event task, logged from loop()
+volatile bool wifiJoinPending = false, wifiLostPending = false;
+volatile uint8_t wifiJoinBssid[6], wifiJoinChannel = 0, wifiLostReason = 0;
+uint32_t wifiReconnects = 0;            // joins after the first one
+static bool roamJoinPending = false;    // next join completes a roam
+static int32_t roamFromRssi = 0;
 // Nodes of our network seen in the last scan, and user-given names for them
 struct NodeSeen { String bssid; int8_t rssi; uint8_t ch; };
 NodeSeen nodesSeen[6];
@@ -543,6 +549,24 @@ void checkRoaming() {
     static String scanSsid;
     unsigned long now = millis();
 
+    if (wifiLostPending) {
+        wifiLostPending = false;
+        simplePrintln("WiFi lost (reason " + String(wifiLostReason) + ")");
+    }
+    if (wifiJoinPending && WiFi.status() == WL_CONNECTED) {
+        wifiJoinPending = false;
+        char b[18];
+        snprintf(b, sizeof(b), "%02X:%02X:%02X:%02X:%02X:%02X", wifiJoinBssid[0], wifiJoinBssid[1],
+                 wifiJoinBssid[2], wifiJoinBssid[3], wifiJoinBssid[4], wifiJoinBssid[5]);
+        String node = nodeLabel(String(b));
+        int32_t rssi = WiFi.RSSI();
+        simplePrintln("WiFi joined " + node + " ch " + String(wifiJoinChannel) + ", RSSI " + String(rssi) + " dBm");
+        if (roamJoinPending) {
+            roamJoinPending = false;
+            roamLastInfo = String(roamFromRssi) + " -> " + String(rssi) + " dBm, " + node;
+        }
+    }
+
     if (WiFi.status() != WL_CONNECTED) {
         if (scanning) { WiFi.scanDelete(); scanning = false; }
         if (lostSinceMs == 0) lostSinceMs = now | 1;
@@ -581,6 +605,8 @@ void checkRoaming() {
             roamCount++;
             roamLastMs = now;
             roamLastInfo = String(curRssi) + " -> " + String(best) + " dBm, " + nodeLabel(WiFi.BSSIDstr(bestIdx));
+            roamFromRssi = curRssi;
+            roamJoinPending = true;  // the reconnect picks the strongest node; log where it lands
             simplePrintln("ROAM: " + info + " - switching");
             WiFi.scanDelete();
             WiFi.reconnect();   // rejoins the strongest node (config sorts by signal)
@@ -1317,6 +1343,19 @@ void setup() {
 
     // WiFi optimization for stable streaming
     WiFi.setSleep(false);
+    WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
+        static bool first = true;
+        if (e == ARDUINO_EVENT_WIFI_STA_CONNECTED) {
+            for (int i = 0; i < 6; i++) wifiJoinBssid[i] = info.wifi_sta_connected.bssid[i];
+            wifiJoinChannel = info.wifi_sta_connected.channel;
+            if (!first) wifiReconnects++;
+            first = false;
+            wifiJoinPending = true;
+        } else if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+            wifiLostReason = info.wifi_sta_disconnected.reason;
+            wifiLostPending = true;
+        }
+    });
     WiFi.setHostname(WIFI_HOSTNAME);   // name shown in the router's client list
 
     // Join the strongest access point of a mesh (e.g. several Decos), not the first one heard.
