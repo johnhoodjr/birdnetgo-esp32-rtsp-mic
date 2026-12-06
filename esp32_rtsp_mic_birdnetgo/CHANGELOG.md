@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.3 — 2026-12-06
+- **Wi-Fi roaming.** The ESP32 never changes access point once connected (802.11k/v/r are not built into the Arduino core), so on a mesh it stayed on whatever node it joined at boot even after being moved. The firmware now runs a short scan filtered to your network name (asynchronous, ~1–2 s; the ring buffer covers it) and reconnects to the strongest node when another one is at least 8 dB stronger.
+  - Checks every 2 min while the signal is below the threshold (default −65 dBm), every 10 min within 5 dB of it or after 3+ stalls.
+  - At most one switch per 10 min, or per 2 min while the signal is below the threshold, so it does not bounce between similar nodes.
+  - A switch drops the RTSP connection for a few seconds and the client reconnects; with a DHCP reservation the IP stays the same.
+  - Setting: Web UI → WiFi → **Wi-Fi Roaming** (on/off + threshold), API `roam=on|off`, `roam_dbm=-90..-20`.
+- If Wi-Fi stays disconnected for 5 min the device reboots to rescan (it previously could sit unreachable for hours).
+- Mesh nodes can be named: **Name a Node** (Scan lists every node of your network with its signal; pick one, type a name). Names are saved and shown in the **WiFi Node** row, the boot log and roam log. API `roam_scan`, `ap_name=<BSSID>=<name>`.
+- `/api/status` adds `wifi_node`, `nodes` (last scan), `roam_enabled`, `roam_dbm`, `roam_count`, `roam_last`.
+
 ## 1.4.2 — 2026-12-05
 - Wi-Fi now joins the **strongest** access point with your network name instead of the first one heard. On a mesh (e.g. several TP-Link Decos sharing one name) the ESP32's default fast scan could pick a far node at −60 dBm when a near one was at −25 dBm, and it stays there until reboot. Applies to saved credentials as well as ones entered in the portal; the scan at boot takes a little longer.
 - Fixed auto-recovery restarting healthy streams every check interval (15 min by default). The automatic restart threshold had a fixed floor of 5 pkt/s, but 16 kHz with buffer 4096 only produces 3.9 pkt/s, which was also truncated to 3. The threshold now follows the settings (70 % of the expected rate, minimum 1) and the measured rate is rounded. The manual threshold accepts 1–200.

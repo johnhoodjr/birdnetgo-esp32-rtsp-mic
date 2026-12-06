@@ -61,6 +61,17 @@ extern uint32_t sendFailCount;
 extern uint32_t stallRecoveries;
 extern uint32_t staleFlushedSamples;
 extern bool externalAntenna;
+extern bool roamEnabled;
+extern int32_t roamTriggerDbm;
+extern uint32_t roamCount;
+extern unsigned long roamLastMs;
+extern String roamLastInfo;
+extern volatile bool roamScanRequested;
+struct NodeSeen { String bssid; int8_t rssi; uint8_t ch; };
+extern NodeSeen nodesSeen[6];
+extern uint8_t nodesSeenCount;
+extern String apNameFor(const String& bssid);
+extern bool setApName(String bssid, String name);
 extern void applyAntenna(bool log);
 extern uint8_t ringPeakFillPct;
 
@@ -174,6 +185,9 @@ static String htmlIndex() {
         "<div class='card'><h2 id='t_status'>Status</h2><table>"
         "<tr><td class='k' id='t_ip'>IP Address</td><td class='v' id='ip'></td></tr>"
         "<tr><td class='k' id='t_wifi_rssi'>WiFi RSSI</td><td class='v' id='rssi'></td></tr>"
+        "<tr><td class='k'>WiFi Node</td><td class='v' id='wap'></td></tr>"
+        "<tr><td class='k'>Name a Node</td><td class='v'><div class='field'><select id='sel_node'></select><input id='in_node' maxlength='24' placeholder='e.g. Living room'>"
+        "<button onclick=\"setv('ap_name',sel_node.value+'='+in_node.value);in_node.value=''\">Set</button><button onclick=\"setv('roam_scan',1)\">Scan</button></div></td></tr>"
         "<tr><td class='k' id='t_wifi_tx'>WiFi TX Power</td><td class='v' id='wtx'></td></tr>"
         "<tr><td class='k' id='t_heap'>Free Heap (min)</td><td class='v' id='heap'></td></tr>"
         "<tr><td class='k' id='t_uptime'>Uptime</td><td class='v' id='uptime'></td></tr>"
@@ -263,6 +277,9 @@ static String htmlIndex() {
         "<tr><td class='k'><span id='t_ant'>Antenna</span><span class='help' id='h_ant'>?</span></td><td class='v'><div class='field'>"
         "<select id='sel_ant'><option value='internal'>Onboard</option><option value='external'>External (U.FL)</option></select><button id='btn_ant_set' onclick=\"setv('antenna',sel_ant.value)\">Set</button></div></td></tr>"
         "<tr id='row_ant_hint' style='display:none'><td colspan='2'><div class='hint' id='txt_ant_hint'></div></td></tr>"
+        "<tr><td class='k'><span>Wi-Fi Roaming</span><span class='help' title='Look for a stronger mesh node when the signal falls below the threshold or the stream keeps stalling; switch if one is 8 dB stronger (max once per 10 min, or 2 min while below the threshold).'>?</span></td><td class='v'><div class='field'>"
+        "<select id='sel_roam'><option value='on'>On</option><option value='off'>Off</option></select><button onclick=\"setv('roam',sel_roam.value)\">Set</button>"
+        "<input id='in_roam_dbm' type='number' step='1' min='-90' max='-20'><span class='unit'>dBm</span><button onclick=\"setv('roam_dbm',in_roam_dbm.value)\">Set</button></div></td></tr>"
         "<tr><td class='k'><span id='t_cpu'>CPU Frequency</span><span class='help' id='h_cpu'>?</span></td><td class='v'><div class='field'>"
         "<select id='sel_cpu'><option>80</option><option>120</option><option selected>160</option></select><span class='unit'>MHz</span><button id='btn_cpu_set' onclick=\"setv('cpu_freq',sel_cpu.value)\">Set</button></div></td></tr>"
         "<tr id='row_cpu_hint' style='display:none'><td colspan='2'><div class='hint' id='txt_cpu_hint'></div></td></tr>"
@@ -299,7 +316,7 @@ static String htmlIndex() {
         "function trackEdit(el,key){if(!el)return; const bump=()=>{edits[key]=Date.now()+10000; toggleDirty(el,key)}; el.addEventListener('input',bump); el.addEventListener('change',bump)}"
         "function toggleDirty(el,key){ if(!el)return; const now=Date.now(); const d=(edits[key]&&now<edits[key]); el.classList.toggle('dirty', !!d); if(!d){ delete edits[key]; } }"
         "function setToggleState(on){const onb=$('b_srv_on'), offb=$('b_srv_off'); if(onb&&offb){onb.classList.toggle('active',on); offb.classList.toggle('active',!on); onb.disabled=on; offb.disabled=!on;}}"
-        "function loadStatus(){fetch('/api/status',{cache:'no-store'}).then(r=>r.json()).then(j=>{ $('ip').textContent=j.ip; $('rssi').textContent=j.wifi_rssi+' dBm'; $('wtx').textContent=j.wifi_tx_dbm.toFixed(1)+' dBm'; $('heap').textContent=j.free_heap_kb+' KB ('+j.min_free_heap_kb+' KB)'; $('uptime').textContent=j.uptime; $('srv').innerHTML=fmtSrv(j.rtsp_server_enabled); setToggleState(j.rtsp_server_enabled); $('client').textContent=j.client || 'Waiting...'; $('stream').innerHTML=fmtBool(j.streaming); $('rate').textContent=j.current_rate_pkt_s+' pkt/s'; $('lcon').textContent=j.last_rtsp_connect; $('lplay').textContent=j.last_stream_start; const stx=$('sel_tx'); const now=Date.now(); if(stx){ const editing=(edits['wifi_tx']&&now<edits['wifi_tx']); if(!(locks['wifi_tx']&&now<locks['wifi_tx']) && !editing) stx.value=j.wifi_tx_dbm.toFixed(1); toggleDirty(stx,'wifi_tx'); } const A=ANT[lang]||ANT.en; const sa=$('sel_ant'); const ta=$('t_ant'); if(ta) ta.textContent=A.t; const ha=$('txt_ant_hint'); if(ha) ha.textContent=A.hint; const hb=$('h_ant'); if(hb) hb.setAttribute('title',A.hint); if(sa && j.antenna){ if(!(locks['antenna']&&now<locks['antenna']) && !(edits['antenna']&&now<edits['antenna'])) sa.value=j.antenna; toggleDirty(sa,'antenna'); } const fv=$('fwv'); if(fv && j.fw_version){ fv.textContent='v'+j.fw_version; } })}"
+        "function loadStatus(){fetch('/api/status',{cache:'no-store'}).then(r=>r.json()).then(j=>{ $('ip').textContent=j.ip; $('rssi').textContent=j.wifi_rssi+' dBm'; $('wtx').textContent=j.wifi_tx_dbm.toFixed(1)+' dBm'; $('heap').textContent=j.free_heap_kb+' KB ('+j.min_free_heap_kb+' KB)'; $('uptime').textContent=j.uptime; $('srv').innerHTML=fmtSrv(j.rtsp_server_enabled); setToggleState(j.rtsp_server_enabled); $('client').textContent=j.client || 'Waiting...'; $('stream').innerHTML=fmtBool(j.streaming); $('rate').textContent=j.current_rate_pkt_s+' pkt/s'; $('lcon').textContent=j.last_rtsp_connect; $('lplay').textContent=j.last_stream_start; const stx=$('sel_tx'); const now=Date.now(); if(stx){ const editing=(edits['wifi_tx']&&now<edits['wifi_tx']); if(!(locks['wifi_tx']&&now<locks['wifi_tx']) && !editing) stx.value=j.wifi_tx_dbm.toFixed(1); toggleDirty(stx,'wifi_tx'); } const A=ANT[lang]||ANT.en; const sa=$('sel_ant'); const ta=$('t_ant'); if(ta) ta.textContent=A.t; const ha=$('txt_ant_hint'); if(ha) ha.textContent=A.hint; const hb=$('h_ant'); if(hb) hb.setAttribute('title',A.hint); if(sa && j.antenna){ if(!(locks['antenna']&&now<locks['antenna']) && !(edits['antenna']&&now<edits['antenna'])) sa.value=j.antenna; toggleDirty(sa,'antenna'); } const fv=$('fwv'); if(fv && j.fw_version){ fv.textContent='v'+j.fw_version; } $('wap').textContent=(j.wifi_node?j.wifi_node+' | ':'')+j.wifi_bssid+' ch '+j.wifi_channel+' | roams '+j.roam_count+(j.roam_last?' | last '+j.roam_last:''); const sr=$('sel_roam'); if(sr&&!(edits['roam']&&now<edits['roam'])) sr.value=j.roam_enabled?'on':'off'; const ir=$('in_roam_dbm'); if(ir&&!(edits['roam_dbm']&&now<edits['roam_dbm'])&&document.activeElement!==ir) ir.value=j.roam_dbm; const sn=$('sel_node'); if(sn){ const L=(j.nodes||[]).slice(); if(!L.some(x=>x.b===j.wifi_bssid)) L.unshift({b:j.wifi_bssid,n:j.wifi_node}); const k=JSON.stringify(L); if(sn.dataset.k!==k){ const v=sn.value; sn.dataset.k=k; sn.innerHTML=''; L.forEach(x=>sn.add(new Option((x.n||'(unnamed)')+' - '+x.b+(x.r!=null?' '+x.r+' dBm':'')+(x.b===j.wifi_bssid?' (connected)':''),x.b))); if(v&&L.some(x=>x.b===v)) sn.value=v; } } })}"
         "function loadAudio(){fetch('/api/audio_status',{cache:'no-store'}).then(r=>r.json()).then(j=>{ const r=$('in_rate'); const g=$('in_gain'); const sb=$('sel_buf'); const s=$('in_shift'); const hp=$('sel_hp'); const hpc=$('in_hp_cutoff'); const now=Date.now(); if(r){ const editing=(edits['rate']&&now<edits['rate']); if(!(locks['rate']&&now<locks['rate']) && !editing) r.value=j.sample_rate; toggleDirty(r,'rate'); } if(g){ const editing=(edits['gain']&&now<edits['gain']); if(!(locks['gain']&&now<locks['gain']) && !editing) g.value=j.gain.toFixed(2); toggleDirty(g,'gain'); } if(sb){ const editing=(edits['buffer']&&now<edits['buffer']); if(!(locks['buffer']&&now<locks['buffer']) && !editing) sb.value=j.buffer_size; toggleDirty(sb,'buffer'); } if(s){ const editing=(edits['shift']&&now<edits['shift']); if(!(locks['shift']&&now<locks['shift']) && !editing) s.value=j.i2s_shift; toggleDirty(s,'shift'); } if(hp){ const editing=(edits['hp_enable']&&now<edits['hp_enable']); if(!(locks['hp_enable']&&now<locks['hp_enable']) && !editing) hp.value=j.hp_enable?'on':'off'; toggleDirty(hp,'hp_enable'); } if(hpc){ const editing=(edits['hp_cutoff']&&now<edits['hp_cutoff']); if(!(locks['hp_cutoff']&&now<locks['hp_cutoff']) && !editing) hpc.value=j.hp_cutoff_hz; toggleDirty(hpc,'hp_cutoff'); } $('lat').textContent=j.latency_ms.toFixed(1)+' ms'; $('profile').textContent=profileText(j.buffer_size); const L=T[lang]; const lvl=$('level'); if(lvl){ const pct=j.peak_pct||0, db=j.peak_dbfs||-90, clip=j.clip, cc=j.clip_count||0; if(clip){ lvl.innerHTML = `<span class='bad'>${L.clip_bad}</span> Peak ${pct.toFixed(0)}% (${db.toFixed(1)} dBFS), clips: ${cc}`; } else if(pct>=90){ lvl.innerHTML = `<span class='warn'>${L.clip_warn}</span> Peak ${pct.toFixed(0)}% (${db.toFixed(1)} dBFS)`; } else { lvl.textContent = `Peak ${pct.toFixed(0)}% (${db.toFixed(1)} dBFS) — ${L.clip_ok}`; } } updateAdvice(j); })}"
         "function updateAdvice(a){const L=T[lang]; let tips=[]; if(a.buffer_size<512) tips.push(L.adv_buf512); if(a.buffer_size<1024) tips.push(L.adv_buf1024); if(a.gain>20) tips.push(L.adv_gain); $('adv').textContent=tips.join(' ');}"
         "function loadPerf(){fetch('/api/perf_status',{cache:'no-store'}).then(r=>r.json()).then(j=>{ const el=$('in_auto'); if(el) el.value=j.auto_recovery?'on':'off'; const thr=$('in_thr'); const chk=$('in_chk'); const mode=$('in_thr_mode'); const sch=$('in_sched'); const hrs=$('in_hours'); const now=Date.now(); if(mode){ const editing=(edits['thr_mode']&&now<edits['thr_mode']); if(!(locks['thr_mode']&&now<locks['thr_mode']) && !editing) mode.value=j.auto_threshold?'auto':'manual'; toggleDirty(mode,'thr_mode'); } if(thr){ const editing=(edits['min_rate']&&now<edits['min_rate']); if(!(locks['min_rate']&&now<locks['min_rate']) && !editing) thr.value=j.restart_threshold_pkt_s; toggleDirty(thr,'min_rate'); } if(chk){ const editing=(edits['check_interval']&&now<edits['check_interval']); if(!(locks['check_interval']&&now<locks['check_interval']) && !editing) chk.value=j.check_interval_min; toggleDirty(chk,'check_interval'); } if(sch){ const editing=(edits['sched_reset']&&now<edits['sched_reset']); if(!(locks['sched_reset']&&now<locks['sched_reset']) && !editing) sch.value=j.scheduled_reset?'on':'off'; toggleDirty(sch,'sched_reset'); } if(hrs){ const editing=(edits['reset_hours']&&now<edits['reset_hours']); if(!(locks['reset_hours']&&now<locks['reset_hours']) && !editing) hrs.value=j.reset_hours; toggleDirty(hrs,'reset_hours'); } $('row_min_rate').style.display=j.auto_threshold?'none':''; })}"
@@ -313,7 +330,7 @@ static String htmlIndex() {
         "trackEdit($('in_rate'),'rate'); trackEdit($('in_gain'),'gain'); trackEdit($('in_shift'),'shift'); trackEdit($('in_thr'),'min_rate'); trackEdit($('in_chk'),'check_interval'); trackEdit($('in_hours'),'reset_hours'); trackEdit($('in_hp_cutoff'),'hp_cutoff');"
 "trackEdit($('in_auto'),'auto_recovery'); trackEdit($('in_thr_mode'),'thr_mode'); trackEdit($('in_sched'),'sched_reset'); trackEdit($('sel_buf'),'buffer'); trackEdit($('sel_tx'),'wifi_tx'); trackEdit($('sel_hp'),'hp_enable'); trackEdit($('sel_cpu'),'cpu_freq'); trackEdit($('sel_oh_enable'),'oh_enable'); trackEdit($('sel_oh_limit'),'oh_limit');"
         "const H=(hid,rid)=>{const h=$(hid), r=$(rid); if(h&&r){ h.onclick=()=>{ r.style.display = (r.style.display==='none'||!r.style.display)?'block':'none'; }; }};"
-        "H('h_ant','row_ant_hint'); trackEdit($('sel_ant'),'antenna'); H('h_tone','row_tone_hint'); trackEdit($('sel_tone'),'test_tone'); trackEdit($('in_tone_hz'),'test_tone_hz');"
+        "H('h_ant','row_ant_hint'); trackEdit($('sel_ant'),'antenna'); trackEdit($('sel_roam'),'roam'); trackEdit($('in_roam_dbm'),'roam_dbm'); bindSaver($('in_roam_dbm'),'roam_dbm'); H('h_tone','row_tone_hint'); trackEdit($('sel_tone'),'test_tone'); trackEdit($('in_tone_hz'),'test_tone_hz');"
 "H('h_rate','row_rate_hint'); H('h_gain','row_gain_hint'); H('h_hpf','row_hpf_hint'); H('h_hpf_cut','row_hpf_cut_hint'); H('h_buf','row_buf_hint'); H('h_auto','row_auto_hint'); H('h_thr','row_thr_hint'); H('h_thr_mode','row_thrmode_hint'); H('h_chk','row_chk_hint'); H('h_sched','row_sched_hint'); H('h_hours','row_hours_hint'); H('h_tx','row_tx_hint'); H('h_shift','row_shift_hint'); H('h_cpu','row_cpu_hint'); H('h_level','row_level_hint'); H('h_therm_protect','row_therm_hint_protect'); H('h_therm_limit','row_therm_hint_limit');"
         "loadAll();"
         "</script></body></html>");
@@ -334,6 +351,16 @@ static void httpStatus() {
     json += "\"wifi_rssi\":" + String(WiFi.RSSI()) + ",";
     json += "\"wifi_bssid\":\"" + WiFi.BSSIDstr() + "\",";
     json += "\"wifi_channel\":" + String(WiFi.channel()) + ",";
+    json += "\"wifi_node\":\"" + apNameFor(WiFi.BSSIDstr()) + "\",\"nodes\":[";
+    for (uint8_t i = 0; i < nodesSeenCount; i++) {
+        json += String(i ? "," : "") + "{\"b\":\"" + nodesSeen[i].bssid + "\",\"r\":" + String(nodesSeen[i].rssi) +
+                ",\"c\":" + String(nodesSeen[i].ch) + ",\"n\":\"" + apNameFor(nodesSeen[i].bssid) + "\"}";
+    }
+    json += "],";
+    json += "\"roam_enabled\":" + String(roamEnabled?"true":"false") + ",";
+    json += "\"roam_dbm\":" + String(roamTriggerDbm) + ",";
+    json += "\"roam_count\":" + String(roamCount) + ",";
+    json += "\"roam_last\":\"" + (roamLastMs ? formatUptime((millis() - roamLastMs) / 1000) + " ago: " + roamLastInfo : String("")) + "\",";
     json += "\"wifi_tx_dbm\":" + String(wifiPowerLevelToDbm(currentWifiPowerLevel),1) + ",";
     json += "\"antenna\":\"" + String(externalAntenna?"external":"internal") + "\",";
     json += "\"free_heap_kb\":" + String(ESP.getFreeHeap()/1024) + ",";
@@ -491,6 +518,10 @@ static void httpSet() {
     else if (key == "buffer") { uint16_t v; if (argToUShort("value", v) && v>=256 && v<=8192) { currentBufferSize=v; if (autoThresholdEnabled) { minAcceptableRate = computeRecommendedMinRate(); } saveAudioSettings(); restartI2S(); } }
     else if (key == "shift") { uint8_t v; if (argToUChar("value", v) && v<=24) { i2sShiftBits=v; saveAudioSettings(); restartI2S(); } }
     else if (key == "wifi_tx") { float v; if (argToFloat("value", v) && v>=-1.0f && v<=19.5f) { extern float wifiTxPowerDbm; wifiTxPowerDbm = snapWifiTxDbm(v); applyWifiTxPower(true); saveAudioSettings(); } }
+    else if (key == "roam_scan") { roamScanRequested = true; }
+    else if (key == "ap_name") { String v=web.arg("value"); int eq=v.indexOf('='); if (eq>0 && setApName(v.substring(0,eq), v.substring(eq+1))) saveAudioSettings(); }
+    else if (key == "roam") { String v=web.arg("value"); if (v=="on"||v=="off") { roamEnabled=(v=="on"); saveAudioSettings(); } }
+    else if (key == "roam_dbm") { float v; if (argToFloat("value", v) && v>=-90 && v<=-20) { roamTriggerDbm=(int32_t)v; saveAudioSettings(); } }
     else if (key == "antenna") { String v=web.arg("value"); if (v=="internal"||v=="external") { externalAntenna=(v=="external"); applyAntenna(true); saveAudioSettings(); } }
     else if (key == "auto_recovery") { String v=web.arg("value"); if (v=="on"||v=="off") { autoRecoveryEnabled=(v=="on"); saveAudioSettings(); } }
     else if (key == "thr_mode") { String v=web.arg("value"); if (v=="auto") { autoThresholdEnabled=true; minAcceptableRate = computeRecommendedMinRate(); saveAudioSettings(); } else if (v=="manual") { autoThresholdEnabled=false; saveAudioSettings(); } }

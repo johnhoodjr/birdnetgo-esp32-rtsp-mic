@@ -4,7 +4,7 @@ This repository contains an ESP32-based I²S microphone streamer for BirdNET-Go.
 
 - Latest version: `esp32_rtsp_mic_birdnetgo` (Web UI + JSON API)
 
-Key features (v1.4.2):
+Key features (v1.4.3):
 - Web UI on port 80 (English/Czech) with live status, controls and settings
 - JSON API for automation/integration
 - Auto-recovery when packet rate degrades; auto/manual threshold mode
@@ -17,7 +17,7 @@ Key features (v1.4.2):
 - XIAO ESP32-C6 antenna selection (onboard/external) in the Web UI, default onboard
 - Web UI level meter with clipping warning and guidance (EN/CZ)
 - Glitch-free capture: dedicated audio task + 128 KB ring buffer (~4 s at 16 kHz), so Wi-Fi hiccups or Web UI use no longer drop audio
-- Mesh-friendly Wi-Fi: joins the strongest access point (e.g. nearest Deco) and shows up as `BirdNET-Mic`
+- Mesh-friendly Wi-Fi: joins the strongest access point (e.g. nearest Deco), roams to a stronger one when the signal drops, lets you name the nodes, and shows up as `BirdNET-Mic`
 - Stream diagnostics (mic overruns, buffer drops, send stalls) and a **test-tone mode** to tell firmware/network issues apart from mic/wiring issues
 
 **Stream URL:** `rtsp://<device-ip>:8554/audio` (PCM L16, mono)

@@ -14,7 +14,7 @@
 
 // ================== SETTINGS (ESP32 RTSP Mic for BirdNET-Go) ==================
 #define WIFI_HOSTNAME "BirdNET-Mic"   // DHCP hostname shown in the router
-#define FW_VERSION "1.4.2"
+#define FW_VERSION "1.4.3"
 // Expose FW version as a global C string for WebUI/API
 const char* FW_VERSION_STR = FW_VERSION;
 
@@ -30,6 +30,18 @@ const char* FW_VERSION_STR = FW_VERSION;
 #define DEFAULT_BUFFER_SIZE 1024   // Stable streaming profile by default
 #define DEFAULT_WIFI_TX_DBM 15.0f  // Default WiFi TX power in dBm (19.5 runs the C6 ~8-11 C hotter without fixing stalls)
 #define DEFAULT_EXTERNAL_ANTENNA false  // XIAO ESP32-C6: false = onboard antenna, true = U.FL external antenna
+// Wi-Fi roaming: the ESP32 never roams by itself, so the firmware looks for a stronger
+// node of the same network when the signal is weak or the stream keeps stalling.
+#define DEFAULT_ROAM_ENABLED     true
+#define DEFAULT_ROAM_TRIGGER_DBM (-65)        // below this: check every ROAM_WEAK_CHECK_MS
+#define ROAM_MARGINAL_DB         5            // within this of the trigger: check every ROAM_CHECK_INTERVAL_MS
+#define ROAM_MARGIN_DB           8            // switch only if another node is this much stronger
+#define ROAM_WEAK_CHECK_MS       (2UL * 60000)
+#define ROAM_CHECK_INTERVAL_MS   (10UL * 60000)
+#define ROAM_MIN_GAP_MS          (10UL * 60000) // at most one switch per 10 min...
+#define ROAM_MIN_GAP_WEAK_MS     (2UL * 60000)  // ...or per 2 min while the signal is below the trigger
+#define ROAM_STALL_TRIGGER       3            // stalls since the last check that also prompt a check
+#define WIFI_LOST_REBOOT_MS      (5UL * 60000)  // reboot if Wi-Fi stays down this long
 // High-pass filter defaults (to remove low-frequency rumble)
 #define DEFAULT_HPF_ENABLED true
 #define DEFAULT_HPF_CUTOFF_HZ 500
@@ -196,6 +208,45 @@ uint8_t cpuFrequencyMhz = 160;          // CPU frequency (default 160 MHz)
 float wifiTxPowerDbm = DEFAULT_WIFI_TX_DBM;
 // -- Antenna selection (XIAO ESP32-C6 RF switch, persisted)
 bool externalAntenna = DEFAULT_EXTERNAL_ANTENNA;
+// -- Wi-Fi roaming (persisted settings + diagnostics)
+bool roamEnabled = DEFAULT_ROAM_ENABLED;
+int32_t roamTriggerDbm = DEFAULT_ROAM_TRIGGER_DBM;
+uint32_t roamCount = 0;
+unsigned long roamLastMs = 0;
+String roamLastInfo = "";
+uint32_t stallEventsTotal = 0;          // like stallRecoveries, but never reset
+volatile bool roamScanRequested = false; // set from the web UI: scan now
+// Nodes of our network seen in the last scan, and user-given names for them
+struct NodeSeen { String bssid; int8_t rssi; uint8_t ch; };
+NodeSeen nodesSeen[6];
+uint8_t nodesSeenCount = 0;
+String apNames = "";                     // "AA:BB:CC:DD:EE:FF=Name;..."
+
+String apNameFor(const String& bssid) {
+    int i = apNames.indexOf(bssid + "=");
+    if (i < 0) return "";
+    int st = i + bssid.length() + 1, e = apNames.indexOf(';', st);
+    return apNames.substring(st, e < 0 ? apNames.length() : e);
+}
+
+// Name (or with an empty name, unname) a node. Returns false on bad input.
+bool setApName(String bssid, String name) {
+    bssid.toUpperCase();
+    if (bssid.length() != 17) return false;
+    int i = apNames.indexOf(bssid + "=");
+    if (i >= 0) { int e = apNames.indexOf(';', i); apNames.remove(i, (e < 0 ? (int)apNames.length() : e + 1) - i); }
+    const char* bad = ";=\"\\<>&";
+    for (const char* c = bad; *c; c++) name.replace(String(*c), "");
+    name.trim();
+    if (name.length() > 24) name = name.substring(0, 24);
+    if (name.length() && apNames.length() + name.length() < 400) apNames += bssid + "=" + name + ";";
+    return true;
+}
+
+static String nodeLabel(const String& bssid) {
+    String n = apNameFor(bssid);
+    return n.length() ? n + " (" + bssid + ")" : bssid;
+}
 wifi_power_t currentWifiPowerLevel = WIFI_POWER_19_5dBm;
 
 // -- RTSP connect/PLAY statistics
@@ -465,7 +516,8 @@ void checkPerformance() {
 
 // WiFi health check
 void checkWiFiHealth() {
-    if (WiFi.status() != WL_CONNECTED) {
+    // (skip right after a roam: that reconnect is still in progress)
+    if (WiFi.status() != WL_CONNECTED && (roamLastMs == 0 || millis() - roamLastMs > 20000)) {
         simplePrintln("WiFi disconnected! Reconnecting...");
         WiFi.reconnect();
     }
@@ -476,6 +528,88 @@ void checkWiFiHealth() {
     int32_t rssi = WiFi.RSSI();
     if (rssi < -85) {
         simplePrintln("WARNING: Weak WiFi signal: " + String(rssi) + " dBm");
+    }
+}
+
+// Wi-Fi roaming and lost-connection watchdog. Runs every loop pass; cheap unless a
+// scan result is pending. The scan is asynchronous and filtered to our SSID, so the
+// stream keeps flowing (the radio leaves the channel briefly; the ring absorbs it).
+// Reconnecting uses the saved config (all-channel scan, sorted by signal), so the
+// station rejoins the strongest node; with a DHCP reservation the IP stays the same.
+void checkRoaming() {
+    static unsigned long lastSampleMs = 0, lastCheckMs = 0, scanStartMs = 0, lostSinceMs = 0;
+    static uint32_t stallsAtCheck = 0;
+    static bool scanning = false;
+    static String scanSsid;
+    unsigned long now = millis();
+
+    if (WiFi.status() != WL_CONNECTED) {
+        if (scanning) { WiFi.scanDelete(); scanning = false; }
+        if (lostSinceMs == 0) lostSinceMs = now | 1;
+        else if (now - lostSinceMs > WIFI_LOST_REBOOT_MS) {
+            simplePrintln("WiFi down for " + String(WIFI_LOST_REBOOT_MS / 60000) + " min - rebooting to rescan");
+            delay(200);
+            ESP.restart();
+        }
+        return;
+    }
+    lostSinceMs = 0;
+
+    if (scanning) {
+        int16_t n = WiFi.scanComplete();
+        if (n == WIFI_SCAN_RUNNING && now - scanStartMs < 15000) return;
+        scanning = false;
+        if (n < 0) { WiFi.scanDelete(); return; }
+        uint8_t cur[6];
+        memcpy(cur, WiFi.BSSID(), 6);
+        int32_t curRssi = WiFi.RSSI(), best = -127;
+        int bestIdx = -1;
+        nodesSeenCount = 0;
+        for (int i = 0; i < n; i++) {
+            if (WiFi.SSID(i) != scanSsid) continue;
+            if (nodesSeenCount < 6) {   // results come sorted by signal
+                nodesSeen[nodesSeenCount++] = { WiFi.BSSIDstr(i), (int8_t)WiFi.RSSI(i), (uint8_t)WiFi.channel(i) };
+            }
+            if (memcmp(WiFi.BSSID(i), cur, 6) == 0) { curRssi = WiFi.RSSI(i); continue; }
+            if (WiFi.RSSI(i) > best) { best = WiFi.RSSI(i); bestIdx = i; }
+        }
+        String info = String(curRssi) + " dBm";
+        if (bestIdx >= 0) info += ", best other " + String(best) + " dBm, " + nodeLabel(WiFi.BSSIDstr(bestIdx)) + " ch " + String(WiFi.channel(bestIdx));
+        unsigned long gap = curRssi < roamTriggerDbm ? ROAM_MIN_GAP_WEAK_MS : ROAM_MIN_GAP_MS;
+        if (roamEnabled && bestIdx >= 0 && best >= curRssi + ROAM_MARGIN_DB &&
+            (roamLastMs == 0 || now - roamLastMs >= gap)) {
+            roamCount++;
+            roamLastMs = now;
+            roamLastInfo = String(curRssi) + " -> " + String(best) + " dBm, " + nodeLabel(WiFi.BSSIDstr(bestIdx));
+            simplePrintln("ROAM: " + info + " - switching");
+            WiFi.scanDelete();
+            WiFi.reconnect();   // rejoins the strongest node (config sorts by signal)
+        } else {
+            simplePrintln("Roam check: " + info + " - staying");
+            WiFi.scanDelete();
+        }
+        return;
+    }
+
+    bool forced = roamScanRequested;
+    if (!forced) {
+        if (!roamEnabled || now - lastSampleMs < 15000) return;
+        lastSampleMs = now;
+    }
+    roamScanRequested = false;
+    int32_t rssi = WiFi.RSSI();
+    if (!forced && roamLastMs != 0 &&
+        now - roamLastMs < (rssi < roamTriggerDbm ? ROAM_MIN_GAP_WEAK_MS : ROAM_MIN_GAP_MS)) return;
+    unsigned long since = now - lastCheckMs;
+    bool weak = rssi < roamTriggerDbm;
+    bool marginal = rssi < roamTriggerDbm + ROAM_MARGINAL_DB ||
+                    stallEventsTotal - stallsAtCheck >= ROAM_STALL_TRIGGER;
+    if (forced || (weak && since >= ROAM_WEAK_CHECK_MS) || (marginal && since >= ROAM_CHECK_INTERVAL_MS)) {
+        scanSsid = WiFi.SSID();
+        if (WiFi.scanNetworks(true, false, false, 120, 0, scanSsid.c_str()) == WIFI_SCAN_FAILED) return;
+        scanning = true;
+        scanStartMs = lastCheckMs = now;
+        stallsAtCheck = stallEventsTotal;
     }
 }
 
@@ -508,6 +642,9 @@ void loadAudioSettings() {
     cpuFrequencyMhz = audioPrefs.getUChar("cpuFreq", 160);
     wifiTxPowerDbm = audioPrefs.getFloat("wifiTxDbm", DEFAULT_WIFI_TX_DBM);
     externalAntenna = audioPrefs.getBool("extAnt", DEFAULT_EXTERNAL_ANTENNA);
+    roamEnabled = audioPrefs.getBool("roamOn", DEFAULT_ROAM_ENABLED);
+    roamTriggerDbm = audioPrefs.getInt("roamDbm", DEFAULT_ROAM_TRIGGER_DBM);
+    apNames = audioPrefs.getString("apNames", "");
     highpassEnabled = audioPrefs.getBool("hpEnable", DEFAULT_HPF_ENABLED);
     highpassCutoffHz = (uint16_t)audioPrefs.getUInt("hpCutoff", DEFAULT_HPF_CUTOFF_HZ);
     overheatProtectionEnabled = audioPrefs.getBool("ohEnable", DEFAULT_OVERHEAT_PROTECTION);
@@ -556,6 +693,9 @@ void saveAudioSettings() {
     audioPrefs.putUChar("cpuFreq", cpuFrequencyMhz);
     audioPrefs.putFloat("wifiTxDbm", wifiTxPowerDbm);
     audioPrefs.putBool("extAnt", externalAntenna);
+    audioPrefs.putBool("roamOn", roamEnabled);
+    audioPrefs.putInt("roamDbm", roamTriggerDbm);
+    audioPrefs.putString("apNames", apNames);
     audioPrefs.putBool("hpEnable", highpassEnabled);
     audioPrefs.putUInt("hpCutoff", (uint32_t)highpassCutoffHz);
     audioPrefs.putBool("ohEnable", overheatProtectionEnabled);
@@ -613,6 +753,8 @@ void resetToDefaultSettings() {
     cpuFrequencyMhz = 160;
     wifiTxPowerDbm = DEFAULT_WIFI_TX_DBM;
     externalAntenna = DEFAULT_EXTERNAL_ANTENNA;
+    roamEnabled = DEFAULT_ROAM_ENABLED;
+    roamTriggerDbm = DEFAULT_ROAM_TRIGGER_DBM;
     highpassEnabled = DEFAULT_HPF_ENABLED;
     highpassCutoffHz = DEFAULT_HPF_CUTOFF_HZ;
     overheatProtectionEnabled = DEFAULT_OVERHEAT_PROTECTION;
@@ -865,6 +1007,7 @@ static int pumpRTPFrame(WiFiClient &client) {
 // stream resumes near the live edge instead of carrying the latency forever.
 static void recoverAfterStall(size_t payloadBytes, unsigned long stallMs) {
     stallRecoveries++;
+    stallEventsTotal++;
     size_t avail = xStreamBufferBytesAvailable(audioRing) & ~(size_t)1;
     uint32_t dropped = 0;
     if (avail * 100 > audioRingBytes * STALE_BACKLOG_PCT && avail > payloadBytes) {
@@ -1202,7 +1345,7 @@ void setup() {
     }
 
     simplePrintln("WiFi connected: " + WiFi.localIP().toString() + " as " + String(WIFI_HOSTNAME) +
-                  ", AP " + WiFi.BSSIDstr() + " ch " + String(WiFi.channel()) +
+                  ", AP " + nodeLabel(WiFi.BSSIDstr()) + " ch " + String(WiFi.channel()) +
                   ", RSSI " + String(WiFi.RSSI()) + " dBm");
 
     // Apply configured WiFi TX power after connect (logs once on change)
@@ -1291,6 +1434,7 @@ void loop() {
         lastWiFiCheck = millis();
     }
 
+    checkRoaming();
     checkScheduledReset();
 
     // RTSP client management
