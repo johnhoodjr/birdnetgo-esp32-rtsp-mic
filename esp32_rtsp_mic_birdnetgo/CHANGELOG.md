@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.5 — 2026-12-09
+- Web UI works on phones: below 600 px wide each setting's label sits above its controls, control rows wrap, and cards fit the screen (controls and buttons were cut off on an iPhone).
+- Fixed a missing `</div>` (present since the original UI) that nested every card inside the Status card. The desktop layout is now the intended grid of cards, and controls no longer run past the card edge.
+- Long values (WiFi Node, node list) wrap inside their card; selects and inputs stay within it.
+- The Logs card spans the full width on desktop.
+
 ## 1.4.4 — 2026-12-06
 - Every Wi-Fi join is logged with the node name, channel and RSSI (`WiFi joined Front yard (BC:07:…) ch 6, RSSI -52 dBm`), and every loss with its reason code (`WiFi lost (reason N)`). Brief drops that the auto-reconnect fixed within seconds were silent before.
 - After a roam, `roam_last` names the node the mic actually joined. The reconnect picks the strongest node at that moment, which can differ from the node the scan saw if the mic is moving.
