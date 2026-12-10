@@ -14,7 +14,7 @@
 
 // ================== SETTINGS (ESP32 RTSP Mic for BirdNET-Go) ==================
 #define WIFI_HOSTNAME "BirdNET-Mic"   // DHCP hostname shown in the router
-#define FW_VERSION "1.4.4"
+#define FW_VERSION "1.4.5"
 // Expose FW version as a global C string for WebUI/API
 const char* FW_VERSION_STR = FW_VERSION;
 

@@ -166,11 +166,11 @@ static String htmlIndex() {
         "button{background:#0e152a} button:hover{border-color:var(--acc)} button.active{background:var(--acc);color:#061120;border-color:#2a7dd4}"
         ".actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px} .ok{color:var(--acc2)} .warn{color:var(--warn)} .bad{color:var(--bad)} .lang{float:right} .mono{font-family:ui-monospace,Consolas,Menlo,monospace}"
         "input[type=number]{width:130px} select{min-width:110px} .muted{color:var(--muted)}"
-        ".field{display:flex;align-items:center;gap:8px} .unit{color:var(--muted);font-size:12px} .help{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border:1px solid var(--acc);border-radius:50%;font-size:12px;color:var(--fg);margin-left:6px;background:#0a1224;cursor:pointer} .help:hover{filter:brightness(1.1)} .hint{margin-top:6px;padding:8px;border:1px solid var(--border);border-radius:8px;background:#0d162c;color:var(--fg);font-size:12px;line-height:1.35}"
+        ".field{display:flex;flex-wrap:wrap;align-items:center;gap:8px} .unit{color:var(--muted);font-size:12px} .help{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border:1px solid var(--acc);border-radius:50%;font-size:12px;color:var(--fg);margin-left:6px;background:#0a1224;cursor:pointer} .help:hover{filter:brightness(1.1)} .hint{margin-top:6px;padding:8px;border:1px solid var(--border);border-radius:8px;background:#0d162c;color:var(--fg);font-size:12px;line-height:1.35}"
         ".dirty{border-color:var(--bad)!important; box-shadow:0 0 0 2px rgba(239,68,68,.25) inset; background:#1a0d12}"
         ".gh{margin-right:10px;color:var(--acc);text-decoration:none;border:1px solid var(--border);padding:4px 8px;border-radius:8px} .gh:hover{border-color:var(--acc)}"
         "pre{white-space:pre-wrap;word-break:break-word;background:#0c1325;border:1px solid var(--border);border-radius:10px;padding:10px;overflow:auto} pre#logs{height:45vh}"
-        ".overlay{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.6);z-index:9999} .overlay .box{background:var(--card);border:1px solid var(--border);padding:16px 20px;border-radius:12px;color:var(--fg);text-align:center;min-width:260px}"
+        ".overlay{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.6);z-index:9999} .overlay .box{background:var(--card);border:1px solid var(--border);padding:16px 20px;border-radius:12px;color:var(--fg);text-align:center;min-width:260px}table{table-layout:fixed}td.v{overflow-wrap:anywhere}select,input{max-width:100%}@media(max-width:600px){.page{padding:8px}.card{padding:10px;min-width:0}.row{grid-template-columns:minmax(0,1fr)}table{table-layout:fixed}tr{display:block;border-bottom:1px solid var(--border);padding:4px 0 8px}td{display:block;border:0;padding:3px 2px;overflow-wrap:anywhere}td.k{width:auto;font-size:13px}.field{flex-wrap:wrap}input,input[type=number]{width:96px;min-width:0}select{min-width:0;max-width:100%}.hero{flex-wrap:wrap;gap:6px}}"
         "</style></head><body>"
         "<div id='ovr' class='overlay'><div class='box' id='ovr_msg'>Restarting…</div></div>"
         "<div class='page'>"
@@ -204,7 +204,7 @@ static String htmlIndex() {
         "<button onclick=\"act('reset_i2s')\" id='b_reset'>Reset I2S</button>"
         "<button onclick=\"rebootNow()\" id='b_reboot'>Reboot</button>"
         "<button onclick=\"defaultsNow()\" id='b_defaults'>Defaults</button>"
-        "<div id='adv' class='footer muted'></div></div>"
+        "<div id='adv' class='footer muted'></div></div></div>"
 
         "<div class='card'><h2 id='t_audio'>Audio</h2><table>"
         "<tr><td class='k'><span id='t_rate'>Sample Rate</span><span class='help' id='h_rate'>?</span><div class='hint' id='rate_hint' style='display:none'></div></td><td class='v'><div class='field'><input id='in_rate' type='number' step='1000' min='8000' max='96000'><span class='unit'>Hz</span><button id='btn_rate_set' onclick=\"setv('rate',in_rate.value)\">Set</button></div></td></tr>"
@@ -287,7 +287,7 @@ static String htmlIndex() {
         "</table></div>"
         "</div>"
 
-        "<div class='card'><h2 id='t_logs'>Logs</h2><pre id='logs' class='mono'></pre></div>"
+        "<div class='card' style='grid-column:1/-1'><h2 id='t_logs'>Logs</h2><pre id='logs' class='mono'></pre></div>"
 
         "</div>"
         "</div>"
