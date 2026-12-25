@@ -68,11 +68,15 @@ At 48 kHz the I²S bit clock runs at ~3 MHz, which is fast enough for loose or l
 ### Arduino IDE (quick start)
 1. Open **`esp32_rtsp_mic_birdnetgo/esp32_rtsp_mic_birdnetgo.ino`**.
 2. Install **ESP32 Arduino core** with **ESP32‑C6** support (tested: **3.3.13** and **4.0.0**) and the **WiFiManager** library (tzapu).
-3. Board: *Seeed XIAO ESP32‑C6* (or *ESP32‑C6 Dev Module*).
-4. **Partition scheme:**
-   - Core **3.3.x**: the default scheme works (~1.29 MB, 98 % of the 1.25 MB app slot), OTA stays available.
-   - Core **4.x**: the binary is ~1.35 MB and no longer fits the default 1.25 MB app slot. Choose *Tools → Partition Scheme → No OTA (2MB APP/2MB SPIFFS)* (updates then via USB only), or stay on core 3.3.x if you need OTA.
-5. Compile & upload over USB‑UART.
+3. Board: *ESP32C6 Dev Module*, with *Partition Scheme → Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS)* and *USB CDC On Boot → Enabled*. This keeps OTA on both cores (v1.4.6 uses 66 % of the app slot on 3.3.13 and 69 % on 4.0.0).
+   - *XIAO_ESP32C6* also works on core 3.3.x, but it has no 1.9 MB option with OTA in its menu, so the build is refused above 1.25 MB (v1.4.6: 98 %). On core 4.x it is already too large for that limit.
+4. Compile & upload over USB‑UART.
+
+**Flash layout (v1.4.6).** `partitions.csv` in the sketch folder gives two 1.9 MB app slots instead of the default two of 1.25 MB, so OTA keeps working as the firmware grows. It is used for every USB flash, whichever partition scheme is selected.
+- An OTA update cannot change the layout: a board flashed before v1.4.6 keeps its small slots until it is flashed **over USB once**. v1.4.6 still fits the small slots, so it can be installed over OTA first.
+- Settings, node names and Wi‑Fi are kept, as long as *Erase All Flash Before Sketch Upload* is disabled.
+- The boot log shows which layout is active: `OTA slot: 1920 KB` (new) or `1280 KB` (old).
+- `build_opt.h` sets `WM_NODEBUG`, which leaves out WiFiManager's serial debug text (−21 KB).
 
 > Since v1.4.0 the firmware uses the new ESP‑IDF I²S driver (`driver/i2s_std.h`); the legacy `driver/i2s.h` was removed in Arduino‑ESP32 4.x.
 
@@ -122,7 +126,7 @@ Keys (namespace `"audio"`):
 - `ohThresh` — default **80** (°C shutdown limit, steps of 5)  
 - `ohReason`, `ohStamp`, `ohTripC` — persisted info about the latest thermal shutdown
 
-> Apply changes via Web UI/API; `restartI2S()` is called on relevant updates.
+> Apply changes via Web UI/API. Gain, shift and high‑pass apply live (v1.4.6). Sample rate and buffer size restart I²S (`restartI2S()`) and close the stream, so the client reconnects with the new format.
 
 ### High‑pass filter (HPF)
 - Built‑in 2nd‑order high‑pass filter to reduce low‑frequency noise (rumble).  
@@ -136,7 +140,7 @@ Keys (namespace `"audio"`):
 ## First Boot & Network
 
 - Wi‑Fi power save **disabled** (`WiFi.setSleep(false)`) for stable streaming.  
-- Joins the **strongest** access point with your network name (full channel scan, sorted by signal; v1.4.2). Since v1.4.3 it also **roams**: when the signal falls below the roaming threshold (default −65 dBm) or the stream keeps stalling, it scans and moves to a node that is at least 8 dB stronger (Web UI → WiFi → *Wi-Fi Roaming*). If Wi-Fi stays down for 5 min it reboots to rescan. Give the mic a DHCP reservation so its IP survives reconnects.  
+- Joins the **strongest** access point with your network name (full channel scan, sorted by signal; v1.4.2). Since v1.4.3 it also **roams**: when the signal falls below the roaming threshold (default −65 dBm) or the stream keeps stalling, it scans and moves to a node that is at least 8 dB stronger (Web UI → WiFi → *Wi-Fi Roaming*). While no better node is in range the checks back off from every 2 min to every 30 min; a new connection or a clearly weaker signal starts over (v1.4.6). If Wi-Fi stays down for 5 min it reboots to rescan. Give the mic a DHCP reservation so its IP survives reconnects.  
 - Name your mesh nodes under *Name a Node* (press *Scan*, pick a node, type a name) so the Web UI and log show which one the mic is on.  
 - DHCP hostname **`BirdNET-Mic`** (`WIFI_HOSTNAME`).  
 - WiFiManager: AP **`ESP32-RTSP-Mic-AP`**, connect timeout **60 s**, portal timeout **180 s**.  
@@ -153,8 +157,8 @@ Keys (namespace `"audio"`):
 - Thermal: enable/disable overheat protection, pick shutdown limit (30–95 °C, step 5), view status and last shutdown reason/time (`/api/thermal`). The latch survives reboots and must be acknowledged in the UI before the RTSP server can be re-enabled. If the MCU stops reporting temperature, the UI flags it and the protection pauses automatically.
 - Wi‑Fi: TX Power (dBm) editable inline; Antenna (onboard/external, XIAO ESP32‑C6).
 - Stream Diagnostics: test tone ON/OFF + frequency, and per-stream counters (mic overruns, buffer drops, buffer peak fill) plus send stalls since boot.
-- Auto restart threshold = 70 % of the expected packet rate (sample rate ÷ buffer), minimum 1 pkt/s (v1.4.2; before it never went below 5, which restarted 16 kHz / 4096 streams every check interval).
-- Actions: Server ON/OFF, Reset I2S, Reboot, Defaults (restores app settings and reboots).
+- Auto restart threshold = 70 % of the expected packet rate (sample rate ÷ buffer), minimum 1 pkt/s (v1.4.2; before it never went below 5, which restarted 16 kHz / 4096 streams every check interval). The rate is measured over each check interval on its own (v1.4.6).
+- Actions: Server ON/OFF, Reset I2S, Reboot, Defaults (asks first, then restores app settings and reboots).
 - The API mirrors the UI — open **DevTools → Network** to inspect endpoints and JSON.
 
 ### Diagnostics API (v1.4.0+)

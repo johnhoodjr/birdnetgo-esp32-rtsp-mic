@@ -1,0 +1,11 @@
+# Flash layout for 4 MB boards: two 1.9 MB app slots, so OTA keeps working as the firmware
+# grows (the default layout has two 1.25 MB slots). Same as "Minimal SPIFFS" in Arduino-ESP32.
+# Used for every USB flash of this sketch, whatever Partition Scheme is selected. OTA updates
+# cannot change the layout. nvs keeps its place, so settings and Wi-Fi survive the switch.
+# Name,   Type, SubType,  Offset,   Size,     Flags
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xe000,   0x2000,
+app0,     app,  ota_0,    0x10000,  0x1E0000,
+app1,     app,  ota_1,    0x1F0000, 0x1E0000,
+spiffs,   data, spiffs,   0x3D0000, 0x20000,
+coredump, data, coredump, 0x3F0000, 0x10000,

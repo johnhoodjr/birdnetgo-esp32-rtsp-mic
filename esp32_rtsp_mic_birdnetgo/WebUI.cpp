@@ -11,7 +11,6 @@ extern WiFiClient rtspClient;
 extern volatile bool isStreaming;
 extern uint16_t rtpSequence;
 extern uint32_t rtpTimestamp;
-extern unsigned long lastStatsReset;
 extern unsigned long lastRtspPlayMs;
 extern uint32_t rtspPlayCount;
 extern unsigned long lastRtspClientConnectMs;
@@ -22,7 +21,7 @@ extern unsigned long lastTempCheck;
 extern uint32_t minFreeHeap;
 extern float maxTemperature;
 extern bool rtspServerEnabled;
-extern uint32_t audioPacketsSent;
+extern uint32_t currentPacketRate();
 extern uint32_t currentSampleRate;
 extern float currentGainFactor;
 extern uint16_t currentBufferSize;
@@ -310,7 +309,7 @@ static String htmlIndex() {
         "function rebootSequence(kind){ const L=T[lang]; const msg=(kind==='factory_reset')?L.resetting:L.restarting; showOverlay(msg); function tick(){ fetch('/api/status',{cache:'no-store'}).then(r=>{ if(r.ok){ location.reload(); } else { setTimeout(tick,2000); } }).catch(()=>setTimeout(tick,2000)); } setTimeout(tick,4000); }"
         "function act(a){fetch('/api/action/'+a,{cache:'no-store'}).then(r=>r.json()).then(loadAll)}"
         "function rebootNow(){ rebootSequence('reboot'); act('reboot'); }"
-        "function defaultsNow(){ rebootSequence('factory_reset'); act('factory_reset'); }"
+        "function defaultsNow(){ if(!confirm(T[lang].confirm_reset)) return; rebootSequence('factory_reset'); act('factory_reset'); }"
         "const locks={}; const edits={};"
         "function setv(k,v){v=String(v??'').trim().replace(',', '.'); if(v==='')return; locks[k]=Date.now()+5000; delete edits[k]; fetch('/api/set?key='+encodeURIComponent(k)+'&value='+encodeURIComponent(v),{cache:'no-store'}).then(r=>r.json()).then(loadAll)}"
         "function bindSaver(el,key){if(!el)return; el.addEventListener('keydown',e=>{if(e.key==='Enter'){setv(key,el.value)}})}"
@@ -344,8 +343,6 @@ static void httpIndex() { web.send(200, "text/html; charset=utf-8", htmlIndex())
 static void httpStatus() {
     unsigned long uptimeSeconds = (millis() - bootTime) / 1000;
     String uptimeStr = formatUptime(uptimeSeconds);
-    unsigned long runtime = millis() - lastStatsReset;
-    uint32_t currentRate = (isStreaming && runtime > 1000) ? (audioPacketsSent * 1000) / runtime : 0;
     String json = "{";
     json += "\"fw_version\":\"" + String(FW_VERSION_STR) + "\",";
     json += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
@@ -371,7 +368,7 @@ static void httpStatus() {
     json += "\"rtsp_server_enabled\":" + String(rtspServerEnabled?"true":"false") + ",";
     if (rtspClient && rtspClient.connected()) json += "\"client\":\"" + rtspClient.remoteIP().toString() + "\","; else json += "\"client\":\"\",";
     json += "\"streaming\":" + String(isStreaming?"true":"false") + ",";
-    json += "\"current_rate_pkt_s\":" + String(currentRate) + ",";
+    json += "\"current_rate_pkt_s\":" + String(currentPacketRate()) + ",";
     json += "\"last_rtsp_connect\":\"" + jsonEscape(formatSince(lastRtspClientConnectMs)) + "\",";
     json += "\"last_stream_start\":\"" + jsonEscape(formatSince(lastRtspPlayMs)) + "\"";
     json += "}";
@@ -515,10 +512,11 @@ static void httpSet() {
     String key = web.arg("key");
     String val = web.hasArg("value") ? web.arg("value") : String("");
     if (val.length()) { webui_pushLog(String("UI set: ")+key+"="+val); }
-    if (key == "gain") { float v; if (argToFloat("value", v) && v>=0.1f && v<=100.0f) { currentGainFactor=v; saveAudioSettings(); restartI2S(); } }
+    // Gain and shift are read for every captured chunk: they apply live, without closing the stream
+    if (key == "gain") { float v; if (argToFloat("value", v) && v>=0.1f && v<=100.0f) { currentGainFactor=v; saveAudioSettings(); } }
     else if (key == "rate") { uint32_t v; if (argToUInt("value", v) && v>=8000 && v<=96000) { currentSampleRate=v; if (autoThresholdEnabled) { minAcceptableRate = computeRecommendedMinRate(); } saveAudioSettings(); restartI2S(); } }
     else if (key == "buffer") { uint16_t v; if (argToUShort("value", v) && v>=256 && v<=8192) { currentBufferSize=v; if (autoThresholdEnabled) { minAcceptableRate = computeRecommendedMinRate(); } saveAudioSettings(); restartI2S(); } }
-    else if (key == "shift") { uint8_t v; if (argToUChar("value", v) && v<=24) { i2sShiftBits=v; saveAudioSettings(); restartI2S(); } }
+    else if (key == "shift") { uint8_t v; if (argToUChar("value", v) && v<=24) { i2sShiftBits=v; saveAudioSettings(); } }
     else if (key == "wifi_tx") { float v; if (argToFloat("value", v) && v>=-1.0f && v<=19.5f) { extern float wifiTxPowerDbm; wifiTxPowerDbm = snapWifiTxDbm(v); applyWifiTxPower(true); saveAudioSettings(); } }
     else if (key == "roam_scan") { roamScanRequested = true; }
     else if (key == "ap_name") { String v=web.arg("value"); int eq=v.indexOf('='); if (eq>0 && setApName(v.substring(0,eq), v.substring(eq+1))) saveAudioSettings(); }

@@ -14,7 +14,7 @@
 
 // ================== SETTINGS (ESP32 RTSP Mic for BirdNET-Go) ==================
 #define WIFI_HOSTNAME "BirdNET-Mic"   // DHCP hostname shown in the router
-#define FW_VERSION "1.4.5"
+#define FW_VERSION "1.4.6"
 // Expose FW version as a global C string for WebUI/API
 const char* FW_VERSION_STR = FW_VERSION;
 
@@ -41,6 +41,7 @@ const char* FW_VERSION_STR = FW_VERSION;
 #define ROAM_MIN_GAP_MS          (10UL * 60000) // at most one switch per 10 min...
 #define ROAM_MIN_GAP_WEAK_MS     (2UL * 60000)  // ...or per 2 min while the signal is below the trigger
 #define ROAM_STALL_TRIGGER       3            // stalls since the last check that also prompt a check
+#define ROAM_BACKOFF_MAX_MS      (30UL * 60000) // nothing better in range: double the wait each time, up to this
 #define WIFI_LOST_REBOOT_MS      (5UL * 60000)  // reboot if Wi-Fi stays down this long
 // High-pass filter defaults (to remove low-frequency rumble)
 #define DEFAULT_HPF_ENABLED true
@@ -129,9 +130,29 @@ static void audioResume() {
 }
 
 // -- Global state
-unsigned long audioPacketsSent = 0;
-unsigned long lastStatsReset = 0;
+unsigned long audioPacketsSent = 0;       // since boot; RateWindow works on differences
 bool rtspServerEnabled = true;
+
+// -- Packet rate over a recent window
+// The rate used to be everything sent since PLAY over the time since PLAY. That overflowed
+// 32 bits after ~25 h at 48 kHz / 1024, so a healthy stream read as 0 pkt/s and was
+// restarted, and a stream that died after hours of good audio took hours to show it.
+// Unsigned differences stay correct when the packet counter or millis() wraps.
+#define UI_RATE_WINDOW_MS 10000
+struct RateWindow {
+    uint32_t startPackets{0}, startMs{0};
+    void restart() { startPackets = (uint32_t)audioPacketsSent; startMs = (uint32_t)millis(); }
+    uint32_t ageMs() const { return (uint32_t)millis() - startMs; }
+    uint32_t rate() const {   // rounded: 16 kHz / 4096 is 3.9 pkt/s and must not read as 3
+        uint32_t ms = ageMs();
+        if (ms == 0) return 0;
+        return (uint32_t)(((uint64_t)((uint32_t)audioPacketsSent - startPackets) * 1000 + ms / 2) / ms);
+    }
+};
+static RateWindow healthWindow;           // auto-recovery: since the last check, or PLAY if later
+static RateWindow uiWindow;               // Web UI: restarted every UI_RATE_WINDOW_MS
+static uint32_t uiRate = 0;               // rate over the last full uiWindow
+static bool uiRateReady = false;          // false until the first full window after PLAY
 
 // -- Audio parameters (runtime configurable)
 uint32_t currentSampleRate = DEFAULT_SAMPLE_RATE;
@@ -214,7 +235,7 @@ int32_t roamTriggerDbm = DEFAULT_ROAM_TRIGGER_DBM;
 uint32_t roamCount = 0;
 unsigned long roamLastMs = 0;
 String roamLastInfo = "";
-uint32_t stallEventsTotal = 0;          // like stallRecoveries, but never reset
+uint32_t stallEventsTotal = 0;          // stalls that recovered or closed the stream; never reset
 volatile bool roamScanRequested = false; // set from the web UI: scan now
 // Wi-Fi join/loss events: set in the Wi-Fi event task, logged from loop()
 volatile bool wifiJoinPending = false, wifiLostPending = false;
@@ -490,6 +511,13 @@ void checkTemperature() {
     }
 }
 
+// Packet rate for the Web UI: the last full window, or what there is so far right after PLAY
+uint32_t currentPacketRate() {
+    if (!isStreaming) return 0;
+    if (uiRateReady) return uiRate;
+    return uiWindow.ageMs() > 1000 ? uiWindow.rate() : 0;
+}
+
 // Performance diagnostics
 void checkPerformance() {
     uint32_t currentHeap = ESP.getFreeHeap();
@@ -497,10 +525,9 @@ void checkPerformance() {
         minFreeHeap = currentHeap;
     }
 
-    if (isStreaming && (millis() - lastStatsReset) > 30000) {
-        uint32_t runtime = millis() - lastStatsReset;
-        // Round, don't truncate: 16 kHz / 4096 is 3.9 pkt/s and must not read as 3
-        uint32_t currentRate = (audioPacketsSent * 1000 + runtime / 2) / runtime;
+    if (isStreaming && healthWindow.ageMs() > 30000) {
+        uint32_t currentRate = healthWindow.rate();
+        healthWindow.restart();   // judge each check interval on its own
 
         if (currentRate > maxPacketRate) maxPacketRate = currentRate;
         if (currentRate < minPacketRate) minPacketRate = currentRate;
@@ -512,8 +539,6 @@ void checkPerformance() {
             if (autoRecoveryEnabled) {
                 simplePrintln("AUTO-RECOVERY: Restarting I2S...");
                 restartI2S();
-                audioPacketsSent = 0;
-                lastStatsReset = millis();
                 lastI2SReset = millis();
             }
         }
@@ -545,7 +570,9 @@ void checkWiFiHealth() {
 void checkRoaming() {
     static unsigned long lastSampleMs = 0, lastCheckMs = 0, scanStartMs = 0, lostSinceMs = 0;
     static uint32_t stallsAtCheck = 0;
-    static bool scanning = false;
+    static uint8_t staying = 0;       // automatic checks in a row that found nothing better
+    static int32_t weakestRssi = 0;   // weakest signal those checks have covered
+    static bool scanning = false, scanForced = false;
     static String scanSsid;
     unsigned long now = millis();
 
@@ -555,6 +582,8 @@ void checkRoaming() {
     }
     if (wifiJoinPending && WiFi.status() == WL_CONNECTED) {
         wifiJoinPending = false;
+        staying = 0;                  // new connection: start the check interval over
+        weakestRssi = 0;
         char b[18];
         snprintf(b, sizeof(b), "%02X:%02X:%02X:%02X:%02X:%02X", wifiJoinBssid[0], wifiJoinBssid[1],
                  wifiJoinBssid[2], wifiJoinBssid[3], wifiJoinBssid[4], wifiJoinBssid[5]);
@@ -600,8 +629,9 @@ void checkRoaming() {
         String info = String(curRssi) + " dBm";
         if (bestIdx >= 0) info += ", best other " + String(best) + " dBm, " + nodeLabel(WiFi.BSSIDstr(bestIdx)) + " ch " + String(WiFi.channel(bestIdx));
         unsigned long gap = curRssi < roamTriggerDbm ? ROAM_MIN_GAP_WEAK_MS : ROAM_MIN_GAP_MS;
-        if (roamEnabled && bestIdx >= 0 && best >= curRssi + ROAM_MARGIN_DB &&
-            (roamLastMs == 0 || now - roamLastMs >= gap)) {
+        bool better = bestIdx >= 0 && best >= curRssi + ROAM_MARGIN_DB;
+        if (!better && !scanForced && staying < 4) staying++;
+        if (roamEnabled && better && (roamLastMs == 0 || now - roamLastMs >= gap)) {
             roamCount++;
             roamLastMs = now;
             roamLastInfo = String(curRssi) + " -> " + String(best) + " dBm, " + nodeLabel(WiFi.BSSIDstr(bestIdx));
@@ -627,15 +657,22 @@ void checkRoaming() {
     if (!forced && roamLastMs != 0 &&
         now - roamLastMs < (rssi < roamTriggerDbm ? ROAM_MIN_GAP_WEAK_MS : ROAM_MIN_GAP_MS)) return;
     unsigned long since = now - lastCheckMs;
-    bool weak = rssi < roamTriggerDbm;
-    bool marginal = rssi < roamTriggerDbm + ROAM_MARGINAL_DB ||
-                    stallEventsTotal - stallsAtCheck >= ROAM_STALL_TRIGGER;
-    if (forced || (weak && since >= ROAM_WEAK_CHECK_MS) || (marginal && since >= ROAM_CHECK_INTERVAL_MS)) {
+    bool lowSignal = rssi < roamTriggerDbm + ROAM_MARGINAL_DB;
+    bool stalling = stallEventsTotal - stallsAtCheck >= ROAM_STALL_TRIGGER;
+    // While the mic stays put the answer rarely changes, so every check that finds nothing
+    // better doubles the wait. A new join or a clearly weaker signal (the mic was moved, a
+    // node went away) starts over. Stalls keep their own fixed interval.
+    if (rssi < weakestRssi - ROAM_MARGIN_DB) staying = 0;
+    unsigned long wait = (rssi < roamTriggerDbm ? ROAM_WEAK_CHECK_MS : ROAM_CHECK_INTERVAL_MS) << staying;
+    if (wait > ROAM_BACKOFF_MAX_MS) wait = ROAM_BACKOFF_MAX_MS;
+    if (forced || (lowSignal && since >= wait) || (stalling && since >= ROAM_CHECK_INTERVAL_MS)) {
         scanSsid = WiFi.SSID();
         if (WiFi.scanNetworks(true, false, false, 120, 0, scanSsid.c_str()) == WIFI_SCAN_FAILED) return;
         scanning = true;
+        scanForced = forced;
         scanStartMs = lastCheckMs = now;
         stallsAtCheck = stallEventsTotal;
+        if (rssi < weakestRssi) weakestRssi = rssi;
     }
 }
 
@@ -1009,7 +1046,8 @@ static void queueRTPFrame(int numSamples) {
 }
 
 // Push the pending frame. Returns 1 when complete, 0 when it must wait for the
-// next loop() pass, -1 when the connection must be closed.
+// next loop() pass, -1 when TCP took nothing for SEND_TIMEOUT_MS, -2 when the client
+// is gone. The connection must be closed in both negative cases.
 static int pumpRTPFrame(WiFiClient &client) {
     while (txOff < txLen) {
         int w = sendNonBlocking(client, rtpPacketBuffer + txOff, txLen - txOff);
@@ -1018,7 +1056,7 @@ static int pumpRTPFrame(WiFiClient &client) {
             txProgressMs = millis();
             continue;
         }
-        if (w < 0 || !client.connected()) return -1;
+        if (w < 0 || !client.connected()) return -2;
         if (millis() - txProgressMs > SEND_TIMEOUT_MS) return -1;
         return 0;
     }
@@ -1053,11 +1091,18 @@ static void recoverAfterStall(size_t payloadBytes, unsigned long stallMs) {
                            : String("; backlog kept")));
 }
 
-static void failStream(WiFiClient &client) {
-    sendFailCount++;
+// Close a stream that cannot continue. A client that hung up mid-frame is not a Wi-Fi
+// problem, so only real stalls touch the stall counters.
+static void failStream(WiFiClient &client, bool stalled) {
     isStreaming = false;
     txReset();
     client.stop();
+    if (!stalled) {
+        simplePrintln("RTSP client disconnected");
+        return;
+    }
+    sendFailCount++;
+    stallEventsTotal++;   // counts toward a roam check, like the stalls that recover
     simplePrintln("RTSP send stalled > " + String(SEND_TIMEOUT_MS) +
                   " ms (weak Wi-Fi?) - closed connection so the client can reconnect");
 }
@@ -1184,7 +1229,7 @@ void streamAudio(WiFiClient &client) {
     for (int n = 0; n < 16 && isStreaming; n++) {
         if (txLen) {
             int r = pumpRTPFrame(client);
-            if (r < 0) { failStream(client); return; }
+            if (r < 0) { failStream(client, r == -1); return; }
             if (r == 0) return;                       // TCP full: try again next pass
             unsigned long took = millis() - txStartMs;
             txReset();
@@ -1255,8 +1300,9 @@ void handleRTSPCommand(WiFiClient &client, String request) {
         isStreaming = true;
         rtpSequence = 0;
         rtpTimestamp = 0;
-        audioPacketsSent = 0;
-        lastStatsReset = millis();
+        healthWindow.restart();
+        uiWindow.restart();
+        uiRateReady = false;
         lastRtspPlayMs = millis();
         rtspPlayCount++;
         simplePrintln("STREAMING STARTED");
@@ -1410,7 +1456,8 @@ void setup() {
     // Web UI
     webui_begin();
 
-    lastStatsReset = millis();
+    healthWindow.restart();
+    uiWindow.restart();
     lastRTSPActivity = millis();
     lastMemoryCheck = millis();
     lastPerformanceCheck = millis();
@@ -1437,6 +1484,8 @@ void setup() {
 
     setCpuFrequencyMhz(cpuFrequencyMhz);
     simplePrintln("CPU frequency set to " + String(cpuFrequencyMhz) + " MHz for optimal thermal/performance balance");
+    // 1920 KB with the layout in partitions.csv, 1280 KB with the older default one
+    simplePrintln("OTA slot: " + String(ESP.getFreeSketchSpace() / 1024) + " KB");
 
     if (!overheatLatched) {
         simplePrintln("RTSP server ready on port 8554");
@@ -1468,6 +1517,12 @@ void loop() {
         lastPerformanceCheck = millis();
     }
 
+    if (uiWindow.ageMs() >= UI_RATE_WINDOW_MS) {
+        uiRate = uiWindow.rate();
+        uiRateReady = true;
+        uiWindow.restart();
+    }
+
     if (millis() - lastWiFiCheck > 30000) { // 30 s
         checkWiFiHealth(); // without TX power log spam
         lastWiFiCheck = millis();
@@ -1478,7 +1533,9 @@ void loop() {
 
     // RTSP client management
     if (rtspServerEnabled) {
-        if (rtspClient && !rtspClient.connected()) {
+        // Test the socket, not `rtspClient`: its bool is connected() itself, so
+        // `rtspClient && !rtspClient.connected()` is never true and disconnects went unseen.
+        if (rtspClient.fd() >= 0 && !rtspClient.connected()) {
             rtspClient.stop();
             isStreaming = false;
             simplePrintln("RTSP client disconnected");
