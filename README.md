@@ -4,13 +4,13 @@ This repository contains an ESP32-based I²S microphone streamer for BirdNET-Go.
 
 - Latest version: `esp32_rtsp_mic_birdnetgo` (Web UI + JSON API)
 
-Key features (v1.4.5):
+Key features (v1.4.6):
 - Web UI on port 80 (English/Czech) with live status, controls and settings
 - JSON API for automation/integration
 - Auto-recovery when packet rate degrades; auto/manual threshold mode
 - Scheduled reset (ON/OFF + hours), CPU frequency setting
 - Thermal protection: configurable shutdown limit (default 80 °C) with reason log, sensor health check, and persistent latch that requires manual acknowledge
-- OTA update support and WiFi Manager onboarding
+- OTA update support (two 1.9 MB app slots) and WiFi Manager onboarding
 - Built-in high-pass filter (configurable) to cut low-frequency rumble (traffic, wind)
 - RTSP keep-alive support (GET_PARAMETER)
 - Non-blocking RTP sending: rides out Wi-Fi stalls up to 10 s without reconnecting, and the Web UI stays responsive

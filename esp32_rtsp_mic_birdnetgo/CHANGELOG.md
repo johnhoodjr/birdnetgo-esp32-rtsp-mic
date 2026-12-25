@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.6 — 2026-12-25
+- Fixed auto-recovery restarting healthy streams. The packet rate was averaged from the start of the stream, and the math overflowed after about 25 h at 48 kHz / 1024 (11 days at 16 kHz / 4096): the rate then read as 0 and the stream was closed. The long average also meant that a stream that died after 8 good hours took about 4 h to be noticed. Each check interval is now measured on its own, so a dead stream is caught by the next full check. The Web UI shows the rate of the last 10 s.
+- Fixed client disconnects going unnoticed. `rtspClient && !rtspClient.connected()` is never true on this core, so after a client went away the UI kept showing Streaming YES, **Buffer drops** climbed, and the next client was sent leftover audio before it asked for any. Disconnects are now logged (`RTSP client disconnected`).
+- Larger flash layout that keeps OTA: `partitions.csv` gives two 1.9 MB app slots (they were 1.25 MB, and v1.4.5 filled 99.7 % of one). It takes effect with the next **USB** flash; settings and Wi-Fi are kept. The boot log shows `OTA slot: 1920 KB` once it is active. Core 4.x no longer needs a "No OTA" scheme.
+- `build_opt.h` leaves out WiFiManager's serial debug text (−21 KB), so this version still fits the old slots and can be installed over OTA.
+- **Defaults** asks for confirmation before it wipes the settings and reboots.
+- Gain and I2S shift apply live. Every change used to restart I2S and disconnect the client.
+- Roaming: stalls that close the stream now count toward a roam check; only the ones that recovered did before. A client that hangs up in the middle of a packet is not counted as a send stall.
+- Roaming checks back off while no better node is in range: after 2, 4, 8 and 16 min, then every 30 min (they ran every 2 min, 720 scans a day). A new connection, or a signal more than 8 dB weaker, starts over. A stronger node that comes back is found within 30 min.
+
 ## 1.4.5 — 2026-12-09
 - Web UI works on phones: below 600 px wide each setting's label sits above its controls, control rows wrap, and cards fit the screen (controls and buttons were cut off on an iPhone).
 - Fixed a missing `</div>` (present since the original UI) that nested every card inside the Status card. The desktop layout is now the intended grid of cards, and controls no longer run past the card edge.
